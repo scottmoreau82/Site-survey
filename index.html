@@ -78,6 +78,13 @@ label{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
 .pick{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:10px;margin-top:10px}
 .pick img{width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:8px;border:2px solid var(--line);cursor:pointer;display:block}
 .pick div{font-size:12px;color:var(--muted);text-align:center}
+#mapView{position:fixed;inset:0;z-index:25;background:#e5e3df;display:flex;flex-direction:column}
+#mapView .etop input{flex:1;min-width:120px}
+#mapWrap{flex:1;position:relative;overflow:hidden}
+#mapCv{position:absolute;inset:0;width:100%;height:100%;touch-action:none;display:block}
+.zbtns{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:8px}
+.zbtns button{width:48px;height:48px;font-size:24px;padding:0;background:rgba(29,33,40,.9)}
+.offer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;padding:12px;border:1px dashed var(--acc);border-radius:12px;color:var(--muted)}
 .hint{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#ddd;font-size:13px;padding:6px 12px;border-radius:20px;pointer-events:none;white-space:nowrap}
 /* Modal */
 #modal{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding-top:calc(env(safe-area-inset-top) + 60px)}
@@ -153,6 +160,12 @@ label{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
   </div>
 </div>
 
+<div id="mapView" hidden>
+  <div class="etop"><button id="mapCancel">Cancel</button><input id="mapQ" placeholder="Property address" autocomplete="off"><button id="mapFind" class="primary">Find</button><button id="mapLoc">📍 My location</button></div>
+  <div id="mapWrap"><canvas id="mapCv"></canvas><div class="hint" id="mapHint">Drag and pinch so the whole property fits, then tap Save</div>
+    <div class="zbtns"><button id="mapIn">+</button><button id="mapOut">−</button></div></div>
+  <div class="etools"><button id="mapSave" class="primary">Save map to survey</button></div>
+</div>
 <div id="report"></div>
 <input type="file" id="pickLib" accept="image/*" multiple hidden>
 <input type="file" id="pickCam" accept="image/*" capture="environment" hidden>
@@ -328,8 +341,9 @@ async function showSurvey(id,focus){
   revokeAll();const s=await get('surveys',id);if(!s)return showHome();
   cur={view:'survey',id};setBar(s.name||'Untitled survey',true,'');
   const ps=await photosFor(id);
+  const hasMap=ps.some(p=>p.kind==='map');
   const linkOf={},pinCount={};ps.forEach((p,i)=>(p.anns||[]).forEach(a=>{if(a.type==='link'){pinCount[p.id]=(pinCount[p.id]||0)+1;if(!linkOf[a.target])linkOf[a.target]={n:a.n,from:i+1};}}));
-  const badge=(p,i)=>`${i+1}`+(pinCount[p.id]?` · Overview (${pinCount[p.id]} pin${pinCount[p.id]>1?'s':''})`:'')+(linkOf[p.id]?` · Detail ${CIRC[linkOf[p.id].n-1]||linkOf[p.id].n} of #${linkOf[p.id].from}`:'')+(!pinCount[p.id]&&!linkOf[p.id]&&p.anns&&p.anns.length?` · ${p.anns.length} mark${p.anns.length===1?'':'s'}`:'');
+  const badge=(p,i)=>`${i+1}`+(p.kind==='map'?' · Site map':'')+(pinCount[p.id]?` · Overview (${pinCount[p.id]} pin${pinCount[p.id]>1?'s':''})`:'')+(linkOf[p.id]?` · Detail ${CIRC[linkOf[p.id].n-1]||linkOf[p.id].n} of #${linkOf[p.id].from}`:'')+(!pinCount[p.id]&&!linkOf[p.id]&&p.anns&&p.anns.length?` · ${p.anns.length} mark${p.anns.length===1?'':'s'}`:'');
   const d=new Date(s.date||s.created);const ds=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
   view.innerHTML=`
   <section class="card"><div class="fields">
@@ -341,7 +355,8 @@ async function showSurvey(id,focus){
     <div class="full"><label>Notes (power, mounting surface, access, permits…)</label><textarea data-f="notes">${esc(s.notes)}</textarea></div>
   </div></section>
   <section class="card">
-    <div class="row"><h2>Photos (${ps.length})</h2><div class="btns"><button class="primary" id="bCam">📷 Take Photo</button><button id="bLib">🖼 Add Photos</button></div></div>
+    <div class="row"><h2>Photos (${ps.length})</h2><div class="btns"><button class="primary" id="bCam">📷 Take Photo</button><button id="bLib">🖼 Add Photos</button><button id="bMap">🗺 Site Map</button></div></div>
+    <div class="offer" id="mapOffer" ${!hasMap&&s.address?'':'hidden'}><span>Add a street map of this property to use as the top overview?</span><button class="primary" id="bMap2">🗺 Add site map</button></div>
     ${ps.length?`<div class="grid">${ps.map((p,i)=>`<figure data-id="${p.id}">
       <img src="${thumbUrl(p)}" alt=""><span class="badge">${badge(p,i)}</span>
       <button class="del" title="Delete photo">✕</button>
@@ -356,6 +371,8 @@ async function showSurvey(id,focus){
     const f=inp.dataset.f;s[f]=f==='date'?(inp.value?new Date(inp.value+'T12:00').getTime():s.created):inp.value;
     s.updated=Date.now();if(f==='name')$('#title').textContent=s.name||'Untitled survey';
     clearTimeout(saveT);saveT=setTimeout(()=>put('surveys',s),300);}));
+  $('#bMap').onclick=$('#bMap2').onclick=()=>openMap(s);
+  view.querySelector('[data-f=address]').addEventListener('input',e=>{$('#mapOffer').hidden=hasMap||!e.target.value.trim();});
   $('#bCam').onclick=()=>{pendingLink=null;$('#pickCam').click();};
   $('#bLib').onclick=()=>{pendingLink=null;$('#pickLib').click();};
   view.querySelectorAll('figure').forEach(fg=>{const pid=fg.dataset.id;
@@ -454,14 +471,17 @@ async function printReport(id){
       for(const l of wrap(s.notes,11,CW)){if(y<M){pages.push({texts});texts=[];y=792-M;}texts.push({x:M,y,size:11,t:l});y-=15;}}
     pages.unshift(page1);if(texts!==page1.texts)pages.push({texts});
     const byId=Object.fromEntries(ps.map(p=>[p.id,p])),order=[],used=new Set(),parentOf={};
-    for(const p of ps){const pins=(p.anns||[]).filter(a=>a.type==='link'&&byId[a.target]).sort((a,b)=>a.n-b.n);if(!pins.length||used.has(p.id))continue;
-      order.push(p);used.add(p.id);for(const a of pins)if(!used.has(a.target)){order.push(byId[a.target]);used.add(a.target);parentOf[a.target]={pid:p.id,n:a.n};}}
-    ps.forEach(p=>{if(!used.has(p.id))order.push(p);});
+    const targets=new Set();ps.forEach(p=>(p.anns||[]).forEach(a=>{if(a.type==='link')targets.add(a.target);}));
+    const visit=p=>{order.push(p);used.add(p.id);
+      for(const a of (p.anns||[]).filter(a=>a.type==='link'&&byId[a.target]).sort((a,b)=>a.n-b.n))
+        if(!used.has(a.target)){parentOf[a.target]={pid:p.id,n:a.n};visit(byId[a.target]);}};
+    [...ps].sort((a,b)=>(b.kind==='map')-(a.kind==='map')).forEach(p=>{if(!used.has(p.id)&&!targets.has(p.id)&&(p.anns||[]).some(a=>a.type==='link'))visit(p);});
+    ps.forEach(p=>{if(!used.has(p.id))visit(p);});
     const numOf=Object.fromEntries(order.map((p,i)=>[p.id,i+1]));
     for(const [i,p] of order.entries()){const img=await imageFor(p.id);
       const c=renderAnnotated(img,p.w,p.h,p.anns||[],2000),bytes=new Uint8Array(await (await toBlob(c,'image/jpeg',.85)).arrayBuffer());
       const pins=(p.anns||[]).filter(a=>a.type==='link'&&byId[a.target]).length,par=parentOf[p.id];
-      const cap=`Photo ${i+1}`+(pins?' — OVERVIEW':'')+(par?` — Detail ${par.n} (location shown as pin ${par.n} on Photo ${numOf[par.pid]})`:'')+(p.caption?' — '+p.caption:''),capLines=wrap(cap,12,CW,true).slice(0,3);
+      const cap=`Photo ${i+1}`+(p.kind==='map'?' — SITE MAP':pins?' — OVERVIEW':'')+(par?` — Detail ${par.n} (location shown as pin ${par.n} on Photo ${numOf[par.pid]})`:'')+(p.caption?' — '+p.caption:''),capLines=wrap(cap,12,CW,true).slice(0,3);
       const areaH=792-2*M-capLines.length*16-10,k=Math.min(CW/c.width,areaH/c.height),dw=c.width*k,dh=c.height*k;
       const top=792-M,t=capLines.map((l,j)=>({x:M,y:top-12-j*16,size:12,bold:true,t:l}));
       pages.push({texts:t,img:{bytes,w:c.width,h:c.height,dw,dh,x:M+(CW-dw)/2,y:top-capLines.length*16-10-dh}});}
@@ -583,6 +603,7 @@ function hit(ip){
   }return null;
 }
 
+const ptOfEl=(e,el)=>{const r=el.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};};
 const ptOf=e=>{const r=cv.getBoundingClientRect();return{x:e.clientX-r.left,y:e.clientY-r.top};};
 const dist=(a,b)=>Math.hypot(a.x-b.x,a.y-b.y),mid=(a,b)=>({x:(a.x+b.x)/2,y:(a.y+b.y)/2});
 
@@ -740,6 +761,76 @@ $('#sGo').onclick=async()=>{
     await put('photos',{id,surveyId:E.photo.surveyId,w:OW,h:OH,anns:[],caption:((E.photo.caption||'Photo')+' (straightened)'),created:Date.now(),thumb,scale:ppi?{ppi}:null});
     await saveEditor(true);endStraighten();await openEditor(id);E.tool='dim';updateUI();
   }catch(err){alert('Could not straighten this photo.');$('#sGo').disabled=false;}
+};
+
+/* ---------- Site map (OpenStreetMap street map) ---------- */
+const TS=256,MV={lat:33.6292,lon:-112.3679,z:16,pin:null,tiles:new Map(),pointers:new Map(),W:0,H:0,dpr:1};
+const lon2x=(lon,z)=>(lon+180)/360*TS*2**z;
+const lat2y=(lat,z)=>{const r=lat*Math.PI/180;return(1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*TS*2**z;};
+const x2lon=(x,z)=>x/(TS*2**z)*360-180;
+const y2lat=(y,z)=>{const n=Math.PI-2*Math.PI*y/(TS*2**z);return 180/Math.PI*Math.atan(Math.sinh(n));};
+function mapTile(z,x,y){const n=2**z;x=((x%n)+n)%n;if(y<0||y>=n)return null;const k=z+'/'+x+'/'+y;let t=MV.tiles.get(k);
+  if(!t){t=new Image();t.crossOrigin='anonymous';t.onload=()=>{t.ok=true;mapRender();};t.onerror=()=>{t.bad=true;mapRender();};t.src=`https://tile.openstreetmap.org/${k}.png`;MV.tiles.set(k,t);}return t;}
+function drawMap(c,W,H){const z=MV.z,zt=Math.min(19,Math.max(2,Math.round(z))),s=2**(z-zt),cx=lon2x(MV.lon,zt),cy=lat2y(MV.lat,zt);
+  c.fillStyle='#e5e3df';c.fillRect(0,0,W,H);let pending=0;
+  const x0=Math.floor((cx-W/2/s)/TS),x1=Math.floor((cx+W/2/s)/TS),y0=Math.floor((cy-H/2/s)/TS),y1=Math.floor((cy+H/2/s)/TS);
+  for(let tx=x0;tx<=x1;tx++)for(let ty=y0;ty<=y1;ty++){const t=mapTile(zt,tx,ty);if(!t)continue;
+    if(t.ok)c.drawImage(t,Math.floor((tx*TS-cx)*s+W/2),Math.floor((ty*TS-cy)*s+H/2),Math.ceil(TS*s)+1,Math.ceil(TS*s)+1);else if(!t.bad)pending++;}
+  if(MV.pin){const px=(lon2x(MV.pin.lon,zt)-cx)*s+W/2,py=(lat2y(MV.pin.lat,zt)-cy)*s+H/2;
+    c.beginPath();c.arc(px,py-16,10,Math.PI*.85,Math.PI*.15);c.lineTo(px,py);c.closePath();c.fillStyle='#ff2d55';c.fill();c.lineWidth=2;c.strokeStyle='#fff';c.stroke();
+    c.beginPath();c.arc(px,py-16,3.5,0,Math.PI*2);c.fillStyle='#fff';c.fill();}
+  return pending;}
+function mapRender(){if($('#mapView').hidden)return;const c=$('#mapCv').getContext('2d');c.setTransform(MV.dpr,0,0,MV.dpr,0,0);drawMap(c,MV.W,MV.H);}
+function mapResize(){const r=$('#mapWrap').getBoundingClientRect(),cv=$('#mapCv');MV.dpr=window.devicePixelRatio||1;MV.W=r.width;MV.H=r.height;cv.width=Math.round(r.width*MV.dpr);cv.height=Math.round(r.height*MV.dpr);mapRender();}
+window.addEventListener('resize',()=>{if(!$('#mapView').hidden)mapResize();});
+const mapHint=t=>$('#mapHint').textContent=t;
+async function mapFind(){const q=$('#mapQ').value.trim();if(!q)return;mapHint('Looking up address…');
+  try{const r=await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q='+encodeURIComponent(q));const j=await r.json();
+    if(!j.length){mapHint('Address not found — try adding the city, or use 📍 My location');return;}
+    MV.lat=+j[0].lat;MV.lon=+j[0].lon;MV.pin={lat:MV.lat,lon:MV.lon};MV.z=18;mapHint('Drag and pinch so the whole property fits, then tap Save');mapRender();
+  }catch(e){mapHint('Could not look up the address — check your internet connection');}}
+function mapLocate(){if(!navigator.geolocation){mapHint('Location is not available on this device');return;}mapHint('Finding your location…');
+  navigator.geolocation.getCurrentPosition(p=>{MV.lat=p.coords.latitude;MV.lon=p.coords.longitude;MV.pin={lat:MV.lat,lon:MV.lon};MV.z=18;mapHint('Drag and pinch so the whole property fits, then tap Save');mapRender();},
+    ()=>mapHint('Location was blocked or unavailable — type the address instead'),{enableHighAccuracy:true,timeout:15000,maximumAge:60000});}
+let mapSurvey=null;
+function openMap(s){if(navigator.onLine===false){alert('The street map needs an internet connection. You can add it later from the address.');return;}
+  mapSurvey=s;MV.pin=null;$('#mapQ').value=s.address||'';$('#mapView').hidden=false;$('#mapSave').disabled=false;$('#mapSave').textContent='Save map to survey';mapResize();
+  if(s.address)mapFind();else mapHint('Type the address and tap Find, or tap 📍 My location');}
+$('#mapCancel').onclick=()=>{$('#mapView').hidden=true;};
+$('#mapFind').onclick=mapFind;$('#mapQ').addEventListener('keydown',e=>{if(e.key==='Enter'){$('#mapQ').blur();mapFind();}});
+$('#mapLoc').onclick=mapLocate;
+$('#mapIn').onclick=()=>{MV.z=Math.min(19,MV.z+1);mapRender();};$('#mapOut').onclick=()=>{MV.z=Math.max(3,MV.z-1);mapRender();};
+const mcv=$('#mapCv');
+mcv.addEventListener('pointerdown',e=>{mcv.setPointerCapture(e.pointerId);MV.pointers.set(e.pointerId,ptOfEl(e,mcv));MV.g=null;
+  if(MV.pointers.size===2){const [a,b]=[...MV.pointers.values()];MV.g={d:dist(a,b)||1,z:MV.z,m:mid(a,b)};}});
+mcv.addEventListener('pointermove',e=>{if(!MV.pointers.has(e.pointerId))return;const prev=MV.pointers.get(e.pointerId),p=ptOfEl(e,mcv);MV.pointers.set(e.pointerId,p);
+  if(MV.pointers.size>=2&&MV.g){const [a,b]=[...MV.pointers.values()];MV.z=Math.min(19,Math.max(3,MV.g.z+Math.log2(dist(a,b)/MV.g.d)));
+    const m=mid(a,b);panMap(m.x-MV.g.m.x,m.y-MV.g.m.y);MV.g.m=m;mapRender();return;}
+  if(MV.pointers.size===1){panMap(p.x-prev.x,p.y-prev.y);mapRender();}});
+const mEnd=e=>{MV.pointers.delete(e.pointerId);if(MV.pointers.size<2)MV.g=null;};
+mcv.addEventListener('pointerup',mEnd);mcv.addEventListener('pointercancel',mEnd);
+mcv.addEventListener('wheel',e=>{e.preventDefault();MV.z=Math.min(19,Math.max(3,MV.z-e.deltaY*.003));mapRender();},{passive:false});
+function panMap(dx,dy){const x=lon2x(MV.lon,MV.z)-dx,y=lat2y(MV.lat,MV.z)-dy;MV.lon=x2lon(x,MV.z);MV.lat=y2lat(y,MV.z);}
+function niceFeet(maxFt){const c=[10,20,25,50,75,100,150,200,250,300,400,500,750,1000,1500,2000,2500,5000];let b=c[0];for(const v of c)if(v<=maxFt)b=v;return b;}
+$('#mapSave').onclick=async()=>{
+  const btn=$('#mapSave');btn.disabled=true;btn.textContent='Saving map…';
+  const K=2,W=Math.round(MV.W),H=Math.round(MV.H),oc=document.createElement('canvas');oc.width=W*K;oc.height=H*K;const c=oc.getContext('2d');c.scale(K,K);
+  const t0=Date.now();while(drawMap(c,W,H)>0&&Date.now()-t0<10000)await new Promise(r=>setTimeout(r,250));
+  const mpp=156543.03392*Math.cos(MV.lat*Math.PI/180)/2**MV.z,ftPerCss=mpp*3.28084;
+  const bar=niceFeet(W*.25*ftPerCss),bw=bar/ftPerCss;
+  c.fillStyle='rgba(255,255,255,.85)';c.fillRect(8,H-38,bw+70,30);c.fillStyle='#222';c.fillRect(16,H-20,bw,4);c.fillRect(16,H-28,2,12);c.fillRect(16+bw-2,H-28,2,12);
+  c.font='600 12px -apple-system,Helvetica,Arial,sans-serif';c.textBaseline='middle';c.textAlign='left';c.fillText(bar+' ft',22+bw,H-18);
+  const at='© OpenStreetMap contributors';c.font='11px -apple-system,Helvetica,Arial,sans-serif';const aw=c.measureText(at).width;
+  c.fillStyle='rgba(255,255,255,.85)';c.fillRect(W-aw-14,H-20,aw+14,20);c.fillStyle='#333';c.fillText(at,W-aw-7,H-10);
+  try{
+    const buf=await (await toBlob(oc,'image/jpeg',.9)).arrayBuffer(),thumb=await (await toBlob(renderAnnotated(oc,oc.width,oc.height,[],THUMB),'image/jpeg',.8)).arrayBuffer();
+    const sid=mapSurvey.id,ps=await photosFor(sid),created=ps.length?Math.min(...ps.map(p=>p.created))-1:Date.now(),id=uid();
+    await put('images',{id,buf,type:'image/jpeg'});
+    await put('photos',{id,surveyId:sid,w:oc.width,h:oc.height,anns:[],caption:'Site map',created,thumb,kind:'map',
+      map:{lat:MV.lat,lon:MV.lon,z:MV.z},scale:{ppi:K/(mpp*39.3701)}});
+    $('#mapView').hidden=true;await showSurvey(sid);await openEditor(id);E.tool='link';
+    E.flash='Tap each sign location (building signs, monument…) to drop a 📍 pin and link its photo';updateUI();
+  }catch(e){alert('Could not save the map: '+e.message);btn.disabled=false;btn.textContent='Save map to survey';}
 };
 
 /* ---------- Overview pins → linked close-up photos ---------- */
