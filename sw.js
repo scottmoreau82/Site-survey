@@ -1,4 +1,4 @@
-const CACHE='site-survey-v4';
+const CACHE='site-survey-v5';
 const ASSETS=['./','./index.html','./manifest.json','./IMG_2289.png','./IMG_2290.png','./IMG_2291.png'];
 self.addEventListener('install',e=>{e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting()));});
 self.addEventListener('activate',e=>{e.waitUntil(caches.keys().then(ks=>Promise.all(ks.filter(k=>k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim()));});
