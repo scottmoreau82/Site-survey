@@ -146,8 +146,8 @@ label{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
     </div>
     <button id="eSnap" class="on">Snap: On</button>
     <div class="sep"></div>
-    <button id="eEdit" disabled>Edit</button>
-    <button id="eDel" class="danger" disabled>Delete</button>
+    <button id="eEdit" hidden>✎ Edit</button>
+    <button id="eDel" class="danger" hidden>Delete</button>
   </div>
 </div>
 
@@ -567,14 +567,15 @@ function updateUI(){
   const a=E.anns[E.sel];
   document.querySelectorAll('#swatches .sw').forEach(b=>b.classList.toggle('on',b.dataset.c===(a?a.color:E.color)));
   document.querySelectorAll('#sizes button').forEach(b=>b.classList.toggle('on',+b.dataset.size===(a?(a.sz||1):E.size)));
-  $('#eEdit').disabled=$('#eDel').disabled=!a;$('#eUndo').disabled=!E.undo.length;$('#eRedo').disabled=!E.redo.length;
+  $('#eEdit').hidden=$('#eDel').hidden=!a;
+  if(a)$('#eEdit').textContent=a.type==='dim'?'✎ Change measurement':a.type==='link'?'✎ Pin options':a.type==='mark'?'✎ Rename mark':'✎ Edit note';$('#eUndo').disabled=!E.undo.length;$('#eRedo').disabled=!E.redo.length;
   $('#eSnap').textContent='Snap: '+(E.snap?'On':'Off');
   $('#marks').hidden=E.tool!=='mark'||E.mode==='straighten';
   $('#eTitle').textContent=(E.photo.caption||'Photo')+(E.photo.scale?' · 📏 auto-measure on':'');
   $('#eHint').textContent=E.mode==='straighten'?'Drag each orange corner onto a corner of the wall':E.flash||{dim:E.photo.scale?'Drag to draw a dimension — the length fills in automatically':'Drag to draw a dimension · two fingers to zoom/pan',
     mark:E.mark?`Tap the photo to place “${E.mark.label}” · hold a custom mark to remove it`:'Pick a mark above, then tap the photo',
     link:'Tap the spot where a close-up was taken to drop a numbered pin · tap a pin to open its photo',
-    text:'Tap to place a note · drag to pan',select:'Tap a mark to select · drag to move · drag ends to adjust'}[E.tool];
+    text:'Tap to place a note · drag to pan',select:'Tap an item to select it · tap it again to edit · drag to move · drag line ends to adjust'}[E.tool];
 }
 
 function snapPoint(ip,exclude,anchor){
@@ -621,7 +622,7 @@ cv.addEventListener('pointerdown',e=>{
   if(E.tool==='dim'){const s=snapPoint(ip,-1,null);E.drawing={x1:s.x,y1:s.y,x2:s.x,y2:s.y};E.loupe=s;}
   else if(E.tool==='text'||E.tool==='mark'||E.tool==='link'){E.tap={p,ip};E.drag={pan:true,start:p,v:{...E.view}};}
   else{const h=hit(ip);
-    if(h){E.sel=h.i;E.drag={...h,start:ip,orig:clone(E.anns[h.i]),moved:false};}
+    if(h){const was=E.sel===h.i;E.sel=h.i;E.drag={...h,start:ip,orig:clone(E.anns[h.i]),moved:false,was};}
     else{E.sel=-1;E.drag={pan:true,start:p,v:{...E.view}};}
     updateUI();}
   render();
@@ -666,7 +667,7 @@ async function endPointer(e){
     if(label&&label.trim()){pushUndo();E.anns.push({type:'text',x:t.ip.x,y:t.ip.y,label:label.trim(),color:E.color,sz:E.size});E.sel=E.anns.length-1;changed();}
     render();updateUI();return;}
   E.tap=null;
-  if(E.drag){const moved=E.drag.moved;E.drag=null;E.loupe=null;if(moved)changed();render();}
+  if(E.drag){const moved=E.drag.moved,again=ok&&!moved&&E.drag.was&&E.drag.part==='body';E.drag=null;E.loupe=null;if(moved)changed();render();if(again)$('#eEdit').click();}
 }
 cv.addEventListener('pointerup',endPointer);cv.addEventListener('pointercancel',endPointer);
 cv.addEventListener('wheel',e=>{e.preventDefault();const p=ptOf(e),ip=toImg(p),s=Math.min(Math.max(E.view.s*Math.exp(-e.deltaY*.002),.05),40);
