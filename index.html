@@ -342,19 +342,23 @@ let cur={view:'home'};
 
 async function showHome(){
   revokeAll();cur={view:'home'};
-  setBar('Site Surveys',false,'<button class="primary" id="newS">+ New Survey</button>');
-  $('#newS').onclick=newSurvey;
+  setBar('Site Surveys',false,'<button id="gSet" class="icon" title="Settings">⚙︎</button><button class="primary" id="newS">+ New Survey</button>');
+  $('#newS').onclick=newSurvey;$('#gSet').onclick=openGSettings;
   const surveys=(await all('surveys')).sort((a,b)=>b.updated-a.updated);
   const photos=await all('photos');
   if(!surveys.length){view.innerHTML=`<div class="card empty"><p style="font-size:40px;margin:0">📐</p><p>No surveys yet.</p><button class="primary" onclick="newSurvey()">Start your first survey</button></div>`;return;}
-  view.innerHTML=`<div class="list">${surveys.map(s=>{
+  const queued=surveys.filter(s=>s.gQueued);
+  view.innerHTML=(queued.length&&navigator.onLine!==false?`<div class="card"><div class="row"><span>☁︎ ${queued.length} survey${queued.length>1?'s':''} waiting to upload to Google Photos</span>
+    <div class="btns">${queued.map(s=>`<button class="primary" data-gq="${s.id}">Upload “${esc(s.name||'Untitled')}”</button>`).join('')}</div></div></div>`:'')+`<div class="list">${surveys.map(s=>{
     const ps=photos.filter(p=>p.surveyId===s.id).sort((a,b)=>a.created-b.created);
     const cov=ps[0]?`style="background-image:url('${thumbUrl(ps[0])}')"`:'';
     return `<div class="scard" data-id="${s.id}"><div class="cov" ${cov}>${ps[0]?'':'📷'}</div><div>
       <b>${esc(s.name||'Untitled survey')}</b><small>${esc(s.client||'')}${s.client&&s.address?' · ':''}${esc(s.address||'')}</small>
       <small>${fmtDate(s.date||s.created)} · ${ps.length} photo${ps.length===1?'':'s'}</small></div></div>`;}).join('')}</div>`;
   view.querySelectorAll('.scard').forEach(el=>el.onclick=()=>showSurvey(el.dataset.id));
+  view.querySelectorAll('[data-gq]').forEach(b=>b.onclick=async()=>{await showSurvey(b.dataset.gq);uploadSurvey(b.dataset.gq);});
 }
+window.addEventListener('online',()=>{if(cur.view==='home')showHome();});
 
 async function newSurvey(){
   const now=Date.now();const s={id:uid(),name:'',client:'',contact:'',address:'',notes:'',date:now,created:now,updated:now};
@@ -391,7 +395,9 @@ async function showSurvey(id,focus){
   <section class="card"><div class="btns">
     <button id="bShare" ${ps.length?'':'disabled'}>Share marked-up photos</button>
     <button id="bPrint">Save / Share PDF report</button>
-    <span style="flex:1"></span><button class="danger" id="bDelS">Delete survey</button></div></section>`;
+    <button id="bGP" ${ps.length?'':'disabled'}>☁︎ Upload to Google Photos</button>
+    <span style="flex:1"></span><button class="danger" id="bDelS">Delete survey</button></div>
+    ${gStatus(s,ps)}</section>`;
   view.querySelectorAll('[data-f]').forEach(inp=>inp.addEventListener('input',()=>{
     const f=inp.dataset.f;s[f]=f==='date'?(inp.value?new Date(inp.value+'T12:00').getTime():s.created):inp.value;
     s.updated=Date.now();if(f==='name')$('#title').textContent=s.name||'Untitled survey';
@@ -406,6 +412,8 @@ async function showSurvey(id,focus){
     const cap=fg.querySelector('.cap');let t;cap.addEventListener('input',()=>{clearTimeout(t);t=setTimeout(async()=>{const p=await get('photos',pid);p.caption=cap.value;await put('photos',p);},300);});
   });
   $('#bShare').onclick=()=>shareSurvey(id);
+  $('#bGP').onclick=()=>uploadSurvey(id);
+  {const al=view.querySelector('[data-album]');if(al)al.onclick=()=>window.open(al.dataset.album,'_blank');}
   $('#bPrint').onclick=()=>printReport(id);
   $('#bDelS').onclick=async()=>{if(!confirm('Delete this whole survey and all its photos? This cannot be undone.'))return;
     for(const p of ps){await del('photos',p.id);await del('images',p.id);}await del('surveys',id);showHome();};
@@ -517,6 +525,70 @@ async function printReport(id){
     await shareFiles([new File([blob],`${safeName(s.name)}-survey.pdf`,{type:'application/pdf'})],s.name||'Site survey');
   }catch(e){alert('Could not build the PDF: '+e.message);}
   finally{if(btn){btn.disabled=false;btn.textContent='Save / Share PDF report';}}
+}
+
+/* ---------- Google Photos upload (album per survey) ---------- */
+const G_SCOPE='https://www.googleapis.com/auth/photoslibrary.appendonly',DEFAULT_GCID='';
+const ls={get:k=>{try{return localStorage.getItem(k);}catch(e){return null;}},set:(k,v)=>{try{localStorage.setItem(k,v);}catch(e){}},del:k=>{try{localStorage.removeItem(k);}catch(e){}}};
+const gClientId=()=>(ls.get('ss-gcid')||DEFAULT_GCID).trim();
+function gToken(){try{const t=JSON.parse(ls.get('ss-gtok')||'null');return t&&t.exp>Date.now()+60000?t.t:null;}catch(e){return null;}}
+const gRedirectUri=()=>location.origin+location.pathname.replace(/index\.html$/,'');
+function hashStr(str){let h=5381;for(let i=0;i<str.length;i++)h=((h<<5)+h+str.charCodeAt(i))|0;return (h>>>0).toString(36);}
+const sigOf=p=>hashStr(JSON.stringify([p.anns||[],p.caption||'']));
+const albumTitle=s=>`${s.name||'Site survey'} — ${fmtDate(s.date||s.created)}`;
+function gStatus(s,ps){if(!ps.length)return'';
+  const up=ps.filter(p=>p.gSig&&p.gSig===sigOf(p)).length,chg=ps.filter(p=>p.gSig&&p.gSig!==sigOf(p)).length,nw=ps.filter(p=>!p.gSig).length;
+  if(s.gQueued)return`<p style="color:var(--muted);margin:12px 0 0">☁︎ Queued for Google Photos — it will be offered when the app is back online.</p>`;
+  if(!s.gAlbumId)return`<p style="color:var(--muted);margin:12px 0 0">☁︎ Not uploaded to Google Photos yet.</p>`;
+  return`<p style="color:var(--muted);margin:12px 0 0">☁︎ Google Photos: ${up} of ${ps.length} uploaded${nw?` · ${nw} new`:''}${chg?` · ${chg} changed since upload (will be added as a new copy)`:''}${s.gAlbumUrl?` · <a href="#" data-album="${esc(s.gAlbumUrl)}" style="color:var(--acc)">Open album</a>`:''}</p>`;}
+function openGSettings(){const d=document.createElement('div');d.className='chooser';
+  d.innerHTML=`<div class="mbox"><h3>Google Photos</h3><label>OAuth Client ID</label><input id="gcidIn" value="${esc(gClientId())}" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off" autocapitalize="off" spellcheck="false">
+    <p style="color:var(--muted);font-size:13px">Redirect URI to register in Google Cloud:<br><code style="user-select:all">${esc(gRedirectUri())}</code></p>
+    <p style="color:var(--muted);font-size:13px">${gToken()?'Signed in (this session).':'Not signed in.'}</p>
+    <div class="row"><button id="gOut">Sign out</button><span><button id="gX">Cancel</button> <button id="gOk" class="primary">Save</button></span></div></div>`;
+  document.body.appendChild(d);d.querySelector('#gX').onclick=()=>d.remove();d.querySelector('#gOut').onclick=()=>{ls.del('ss-gtok');d.remove();alert('Signed out of Google Photos.');};
+  d.querySelector('#gOk').onclick=()=>{ls.set('ss-gcid',d.querySelector('#gcidIn').value.trim());d.remove();};}
+function gSignIn(surveyId){const st=uid();ls.set('ss-gpending',JSON.stringify({surveyId,st}));
+  location.href='https://accounts.google.com/o/oauth2/v2/auth?'+new URLSearchParams({client_id:gClientId(),redirect_uri:gRedirectUri(),response_type:'token',scope:G_SCOPE,state:st,include_granted_scopes:'true'}).toString();}
+function gHandleRedirect(){const hs=location.hash||'';if(!/access_token=|error=/.test(hs))return null;
+  const h=new URLSearchParams(hs.slice(1));history.replaceState(null,'',location.pathname+location.search);
+  let pend=null;try{pend=JSON.parse(ls.get('ss-gpending')||'null');}catch(e){}ls.del('ss-gpending');
+  if(h.get('error')){setTimeout(()=>alert('Google sign-in did not finish ('+h.get('error')+').'),300);return null;}
+  if(!pend||pend.st!==h.get('state'))return null;
+  ls.set('ss-gtok',JSON.stringify({t:h.get('access_token'),exp:Date.now()+(+h.get('expires_in')||3600)*1000}));return pend.surveyId;}
+async function gApi(path,opt){const r=await fetch('https://photoslibrary.googleapis.com/v1/'+path,{...opt,headers:{Authorization:'Bearer '+gToken(),...(opt.headers||{})}});
+  if(r.status===401){ls.del('ss-gtok');throw new Error('AUTH');}
+  if(!r.ok){let m='error '+r.status;try{const j=await r.json();m=(j.error&&j.error.message)||m;}catch(e){}throw new Error(m);}return r;}
+function progressBox(msg){const d=document.createElement('div');d.className='chooser';
+  d.innerHTML=`<div class="mbox" style="text-align:center"><h3>Google Photos</h3><p id="gpMsg">${esc(msg)}</p><div class="row" id="gpBtns" hidden><button id="gpClose">Close</button><button id="gpOpen" class="primary" hidden>Open album</button></div></div>`;
+  document.body.appendChild(d);d.querySelector('#gpClose').onclick=()=>d.remove();
+  return{set:m=>{d.querySelector('#gpMsg').textContent=m;},close:()=>d.remove(),
+    done:(m,url)=>{d.querySelector('#gpMsg').textContent=m;d.querySelector('#gpBtns').hidden=false;if(url){const b=d.querySelector('#gpOpen');b.hidden=false;b.onclick=()=>{window.open(url,'_blank');d.remove();};}}};}
+async function uploadSurvey(id){
+  if(navigator.onLine===false){const s=await get('surveys',id);s.gQueued=true;await put('surveys',s);
+    alert('No internet right now. This survey is queued — the app will offer to upload it next time it is online.');showSurvey(id);return;}
+  if(!gClientId()){alert('Google Photos is not set up yet. Enter your Google Client ID in Settings (⚙︎ on the home screen).');openGSettings();return;}
+  if(!gToken()){gSignIn(id);return;}
+  const prog=progressBox('Preparing upload…');
+  try{
+    const s=await get('surveys',id),ps=await photosFor(id);
+    if(!s.gAlbumId){prog.set('Creating album…');const j=await (await gApi('albums',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({album:{title:albumTitle(s)}})})).json();
+      s.gAlbumId=j.id;s.gAlbumUrl=j.productUrl;await put('surveys',s);}
+    const todo=ps.filter(p=>p.gSig!==sigOf(p));let done=0;
+    for(const p of todo){prog.set(`Uploading photo ${done+1} of ${todo.length}…`);
+      const idx=ps.indexOf(p)+1,img=await imageFor(p.id),blob=await toBlob(renderAnnotated(img,p.w,p.h,p.anns||[],MAXD),'image/jpeg',.9);
+      const tok=await (await gApi('uploads',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Goog-Upload-Content-Type':'image/jpeg','X-Goog-Upload-Protocol':'raw'},body:blob})).text();
+      const desc=[p.caption,s.name,s.address].filter(Boolean).join(' · ').slice(0,1000);
+      const j=await (await gApi('mediaItems:batchCreate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({albumId:s.gAlbumId,
+        newMediaItems:[{description:desc,simpleMediaItem:{uploadToken:tok,fileName:`${safeName(s.name)}-${String(idx).padStart(2,'0')}.jpg`}}]})})).json();
+      const st=j.newMediaItemResults&&j.newMediaItemResults[0]&&j.newMediaItemResults[0].status;
+      if(st&&st.code)throw new Error(st.message||'Google rejected a photo');
+      const fresh=await get('photos',p.id);if(fresh){fresh.gSig=sigOf(fresh);await put('photos',fresh);}done++;}
+    s.gQueued=false;s.gUploadedAt=Date.now();await put('surveys',s);
+    prog.done(done?`Uploaded ${done} photo${done===1?'':'s'} to the album “${albumTitle(s)}”.`:'Everything in this survey is already in Google Photos.',s.gAlbumUrl);
+  }catch(e){if(e.message==='AUTH'){prog.close();gSignIn(id);return;}
+    prog.done('Upload stopped: '+e.message+'. Anything already uploaded is kept — tap Upload again to finish.');}
+  if(cur.view==='survey'&&cur.id===id)showSurvey(id);
 }
 
 /* ---------- Editor ---------- */
@@ -957,7 +1029,8 @@ $('#mInput').addEventListener('keydown',e=>{if(e.key==='Enter')closeModal($('#mI
 (async()=>{
   db=await openDB();
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
-  showHome();
+  const gp=gHandleRedirect();
+  if(gp){await showSurvey(gp);uploadSurvey(gp);}else showHome();
   if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
 })();
 </script>
