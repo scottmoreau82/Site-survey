@@ -110,6 +110,7 @@ label{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
   <div class="etools" id="sBar" hidden>
     <div class="shint" id="sHint">Drag the 4 orange corners onto the corners of the wall (or sign area). Pinch to zoom for accuracy.</div>
     <div class="seg" id="sMode"><button data-m="0" class="on">Straighten only</button><button data-m="1">Straighten + measure</button></div>
+    <div class="seg" id="sCrop"><button data-c="0" class="on">Keep surroundings</button><button data-c="1">Crop to corners</button></div>
     <span id="sDims" hidden><input id="sW" placeholder="Real width" autocomplete="off"> × <input id="sH" placeholder="Real height" autocomplete="off"></span>
     <button id="sCancel">Cancel</button><button id="sGo" class="primary">Straighten</button>
   </div>
@@ -625,7 +626,8 @@ function startStraighten(){const w=E.photo.w,h=E.photo.h,m=.12;
   E.quad=[{x:w*m,y:h*m},{x:w*(1-m),y:h*m},{x:w*(1-m),y:h*(1-m)},{x:w*m,y:h*(1-m)}];
   E.mode='straighten';E.sel=-1;$('#editor').classList.add('straightening');$('#sBar').hidden=false;fit();updateUI();}
 function endStraighten(){E.mode=null;E.quad=null;E.drag=null;E.loupe=null;$('#editor').classList.remove('straightening');$('#sBar').hidden=true;$('#sGo').disabled=false;if(E.photo)updateUI();}
-let sMeasure=false;
+let sMeasure=false,sCrop=false;
+$('#sCrop').onclick=e=>{const b=e.target.closest('button');if(!b)return;sCrop=b.dataset.c==='1';$('#sCrop').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));};
 $('#sMode').onclick=e=>{const b=e.target.closest('button');if(!b)return;sMeasure=b.dataset.m==='1';
   $('#sMode').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));$('#sDims').hidden=!sMeasure;
   $('#sHint').textContent=sMeasure?'Put the corners on something you know the size of (wall, window, panel), then enter its real width and height — e.g. 12\' 6" and 48".':'Drag the 4 orange corners onto the corners of the wall (or sign area). Pinch to zoom for accuracy.';};
@@ -646,21 +648,31 @@ $('#sGo').onclick=async()=>{
   if(Math.min(top,bot,lft,rgt)<20){alert('The corners are too close together.');return;}
   let ow=Math.max(top,bot),oh=Math.max(lft,rgt);
   if(Wr&&Hr)oh=ow*Hr/Wr;
-  const k=Math.min(1,MAXD/Math.max(ow,oh));ow=Math.round(ow*k);oh=Math.round(oh*k);
+  const sw=E.photo.w,sh=E.photo.h;
+  // rect = where the 4 corners land (wall area); box = output area in rect coordinates
+  const Hinv=solveH([{x:0,y:0},{x:ow,y:0},{x:ow,y:oh},{x:0,y:oh}],q),Hf=solveH(q,[{x:0,y:0},{x:ow,y:0},{x:ow,y:oh},{x:0,y:oh}]);
+  let bx0=0,by0=0,bx1=ow,by1=oh;
+  if(!sCrop){const ap=(H,x,y)=>{const den=H[6]*x+H[7]*y+1;return den>1e-6?{x:(H[0]*x+H[1]*y+H[2])/den,y:(H[3]*x+H[4]*y+H[5])/den}:null;};
+    for(let i=0;i<=60;i++){const t=i/60;for(const [x,y] of [[t*sw,0],[t*sw,sh],[0,t*sh],[sw,t*sh]]){const m=ap(Hf,x,y);if(!m)continue;
+      bx0=Math.min(bx0,m.x);by0=Math.min(by0,m.y);bx1=Math.max(bx1,m.x);by1=Math.max(by1,m.y);}}
+    bx0=Math.max(bx0,-1.5*ow);by0=Math.max(by0,-1.5*oh);bx1=Math.min(bx1,2.5*ow);by1=Math.min(by1,2.5*oh);}
+  const k=Math.min(1,MAXD/Math.max(bx1-bx0,by1-by0)),OW=Math.round((bx1-bx0)*k),OH=Math.round((by1-by0)*k);
   $('#sGo').disabled=true;$('#sHint').textContent='Straightening…';await new Promise(r=>setTimeout(r,30));
   try{
-    const sw=E.photo.w,sh=E.photo.h,sc=document.createElement('canvas');sc.width=sw;sc.height=sh;const sx=sc.getContext('2d');sx.drawImage(E.img,0,0,sw,sh);
-    const sd=sx.getImageData(0,0,sw,sh).data,oc=document.createElement('canvas');oc.width=ow;oc.height=oh;const ox=oc.getContext('2d'),out=ox.createImageData(ow,oh),od=out.data;
-    const [a,b,c,d,e2,f,g,h]=solveH([{x:0,y:0},{x:ow,y:0},{x:ow,y:oh},{x:0,y:oh}],q);
-    let o=0;for(let y=0;y<oh;y++){const yy=y+.5;for(let x=0;x<ow;x++,o+=4){const xx=x+.5,den=g*xx+h*yy+1;
-      let px=(a*xx+b*yy+c)/den-.5,py=(d*xx+e2*yy+f)/den-.5;if(px<0)px=0;if(py<0)py=0;if(px>sw-1.001)px=sw-1.001;if(py>sh-1.001)py=sh-1.001;
+    const sc=document.createElement('canvas');sc.width=sw;sc.height=sh;const sx=sc.getContext('2d');sx.drawImage(E.img,0,0,sw,sh);
+    const sd=sx.getImageData(0,0,sw,sh).data,oc=document.createElement('canvas');oc.width=OW;oc.height=OH;const ox=oc.getContext('2d'),out=ox.createImageData(OW,OH),od=out.data;
+    const [a,b,c,d,e2,f,g,h]=Hinv;
+    let o=0;for(let y=0;y<OH;y++){const yy=(y+.5)/k+by0;for(let x=0;x<OW;x++,o+=4){const xx=(x+.5)/k+bx0,den=g*xx+h*yy+1;
+      let px=(a*xx+b*yy+c)/den-.5,py=(d*xx+e2*yy+f)/den-.5;
+      if(den<=0||px<-1||py<-1||px>sw||py>sh){od[o]=od[o+1]=od[o+2]=34;od[o+3]=255;continue;}
+      if(px<0)px=0;if(py<0)py=0;if(px>sw-1.001)px=sw-1.001;if(py>sh-1.001)py=sh-1.001;
       const x0=px|0,y0=py|0,fx=px-x0,fy=py-y0,i00=(y0*sw+x0)*4,i10=i00+4,i01=i00+sw*4,i11=i01+4;
       for(let ch=0;ch<3;ch++){const t=sd[i00+ch]*(1-fx)+sd[i10+ch]*fx,bm=sd[i01+ch]*(1-fx)+sd[i11+ch]*fx;od[o+ch]=t*(1-fy)+bm*fy;}od[o+3]=255;}}
     ox.putImageData(out,0,0);
-    const buf=await (await toBlob(oc,'image/jpeg',.9)).arrayBuffer(),thumb=await (await toBlob(renderAnnotated(oc,ow,oh,[],THUMB),'image/jpeg',.8)).arrayBuffer();
-    const id=uid(),ppi=Wr?ow/Wr:Hr?oh/Hr:null;
+    const buf=await (await toBlob(oc,'image/jpeg',.9)).arrayBuffer(),thumb=await (await toBlob(renderAnnotated(oc,OW,OH,[],THUMB),'image/jpeg',.8)).arrayBuffer();
+    const id=uid(),ppi=Wr?ow*k/Wr:Hr?oh*k/Hr:null;
     await put('images',{id,buf,type:'image/jpeg'});
-    await put('photos',{id,surveyId:E.photo.surveyId,w:ow,h:oh,anns:[],caption:((E.photo.caption||'Photo')+' (straightened)'),created:Date.now(),thumb,scale:ppi?{ppi}:null});
+    await put('photos',{id,surveyId:E.photo.surveyId,w:OW,h:OH,anns:[],caption:((E.photo.caption||'Photo')+' (straightened)'),created:Date.now(),thumb,scale:ppi?{ppi}:null});
     await saveEditor(true);endStraighten();await openEditor(id);E.tool='dim';updateUI();
   }catch(err){alert('Could not straighten this photo.');$('#sGo').disabled=false;}
 };
