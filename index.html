@@ -163,7 +163,8 @@ label{display:block;font-size:13px;color:var(--muted);margin:0 0 4px}
 <div id="mapView" hidden>
   <div class="etop"><button id="mapCancel">Cancel</button><input id="mapQ" placeholder="Property address" autocomplete="off"><button id="mapFind" class="primary">Find</button><button id="mapLoc">📍 My location</button></div>
   <div id="mapWrap"><canvas id="mapCv"></canvas><div class="hint" id="mapHint">Drag and pinch so the whole property fits, then tap Save</div>
-    <div class="zbtns"><button id="mapIn">+</button><button id="mapOut">−</button></div></div>
+    <div class="zbtns"><button id="mapIn">+</button><button id="mapOut">−</button></div>
+    <div class="seg" id="mapStyle" style="position:absolute;left:12px;top:12px;background:var(--panel)"><button data-s="street">Street</button><button data-s="sat">Satellite</button><button data-s="hyb">Satellite + streets</button></div></div>
   <div class="etools"><button id="mapSave" class="primary">Save map to survey</button></div>
 </div>
 <div id="report"></div>
@@ -770,12 +771,24 @@ const lon2x=(lon,z)=>(lon+180)/360*TS*2**z;
 const lat2y=(lat,z)=>{const r=lat*Math.PI/180;return(1-Math.log(Math.tan(r)+1/Math.cos(r))/Math.PI)/2*TS*2**z;};
 const x2lon=(x,z)=>x/(TS*2**z)*360-180;
 const y2lat=(y,z)=>{const n=Math.PI-2*Math.PI*y/(TS*2**z);return 180/Math.PI*Math.atan(Math.sinh(n));};
-function mapTile(z,x,y){const n=2**z;x=((x%n)+n)%n;if(y<0||y>=n)return null;const k=z+'/'+x+'/'+y;let t=MV.tiles.get(k);
-  if(!t){t=new Image();t.crossOrigin='anonymous';t.onload=()=>{t.ok=true;mapRender();};t.onerror=()=>{t.bad=true;mapRender();};t.src=`https://tile.openstreetmap.org/${k}.png`;MV.tiles.set(k,t);}return t;}
+const LAYERS={
+  osm:{url:(z,x,y)=>`https://tile.openstreetmap.org/${z}/${x}/${y}.png`},
+  img:{url:(z,x,y)=>`https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`},
+  roads:{url:(z,x,y)=>`https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/${z}/${y}/${x}`}};
+const STYLES={street:{layers:['osm'],credit:'© OpenStreetMap contributors',name:'street map'},
+  sat:{layers:['img'],credit:'Imagery © Esri, Maxar, Earthstar Geographics',name:'satellite'},
+  hyb:{layers:['img','roads'],credit:'Imagery © Esri, Maxar, Earthstar Geographics',name:'satellite'}};
+let mapStyle='hyb';try{mapStyle=localStorage.getItem('ss-map-style')||'hyb';}catch(e){}
+if(!STYLES[mapStyle])mapStyle='hyb';
+function setMapStyle(st){mapStyle=st;try{localStorage.setItem('ss-map-style',st);}catch(e){}
+  document.querySelectorAll('#mapStyle button').forEach(b=>b.classList.toggle('on',b.dataset.s===st));mapRender();}
+$('#mapStyle').onclick=e=>{const b=e.target.closest('button');if(b)setMapStyle(b.dataset.s);};
+function mapTile(z,x,y,layer){const n=2**z;x=((x%n)+n)%n;if(y<0||y>=n)return null;const k=layer+'/'+z+'/'+x+'/'+y;let t=MV.tiles.get(k);
+  if(!t){t=new Image();t.crossOrigin='anonymous';t.onload=()=>{t.ok=true;mapRender();};t.onerror=()=>{t.bad=true;mapRender();};t.src=LAYERS[layer].url(z,x,y);MV.tiles.set(k,t);}return t;}
 function drawMap(c,W,H){const z=MV.z,zt=Math.min(19,Math.max(2,Math.round(z))),s=2**(z-zt),cx=lon2x(MV.lon,zt),cy=lat2y(MV.lat,zt);
   c.fillStyle='#e5e3df';c.fillRect(0,0,W,H);let pending=0;
   const x0=Math.floor((cx-W/2/s)/TS),x1=Math.floor((cx+W/2/s)/TS),y0=Math.floor((cy-H/2/s)/TS),y1=Math.floor((cy+H/2/s)/TS);
-  for(let tx=x0;tx<=x1;tx++)for(let ty=y0;ty<=y1;ty++){const t=mapTile(zt,tx,ty);if(!t)continue;
+  for(const layer of STYLES[mapStyle].layers)for(let tx=x0;tx<=x1;tx++)for(let ty=y0;ty<=y1;ty++){const t=mapTile(zt,tx,ty,layer);if(!t)continue;
     if(t.ok)c.drawImage(t,Math.floor((tx*TS-cx)*s+W/2),Math.floor((ty*TS-cy)*s+H/2),Math.ceil(TS*s)+1,Math.ceil(TS*s)+1);else if(!t.bad)pending++;}
   if(MV.pin){const px=(lon2x(MV.pin.lon,zt)-cx)*s+W/2,py=(lat2y(MV.pin.lat,zt)-cy)*s+H/2;
     c.beginPath();c.arc(px,py-16,10,Math.PI*.85,Math.PI*.15);c.lineTo(px,py);c.closePath();c.fillStyle='#ff2d55';c.fill();c.lineWidth=2;c.strokeStyle='#fff';c.stroke();
@@ -795,7 +808,7 @@ function mapLocate(){if(!navigator.geolocation){mapHint('Location is not availab
     ()=>mapHint('Location was blocked or unavailable — type the address instead'),{enableHighAccuracy:true,timeout:15000,maximumAge:60000});}
 let mapSurvey=null;
 function openMap(s){if(navigator.onLine===false){alert('The street map needs an internet connection. You can add it later from the address.');return;}
-  mapSurvey=s;MV.pin=null;$('#mapQ').value=s.address||'';$('#mapView').hidden=false;$('#mapSave').disabled=false;$('#mapSave').textContent='Save map to survey';mapResize();
+  mapSurvey=s;MV.pin=null;setMapStyle(mapStyle);$('#mapQ').value=s.address||'';$('#mapView').hidden=false;$('#mapSave').disabled=false;$('#mapSave').textContent='Save map to survey';mapResize();
   if(s.address)mapFind();else mapHint('Type the address and tap Find, or tap 📍 My location');}
 $('#mapCancel').onclick=()=>{$('#mapView').hidden=true;};
 $('#mapFind').onclick=mapFind;$('#mapQ').addEventListener('keydown',e=>{if(e.key==='Enter'){$('#mapQ').blur();mapFind();}});
@@ -821,14 +834,14 @@ $('#mapSave').onclick=async()=>{
   const bar=niceFeet(W*.25*ftPerCss),bw=bar/ftPerCss;
   c.fillStyle='rgba(255,255,255,.85)';c.fillRect(8,H-38,bw+70,30);c.fillStyle='#222';c.fillRect(16,H-20,bw,4);c.fillRect(16,H-28,2,12);c.fillRect(16+bw-2,H-28,2,12);
   c.font='600 12px -apple-system,Helvetica,Arial,sans-serif';c.textBaseline='middle';c.textAlign='left';c.fillText(bar+' ft',22+bw,H-18);
-  const at='© OpenStreetMap contributors';c.font='11px -apple-system,Helvetica,Arial,sans-serif';const aw=c.measureText(at).width;
+  const at=STYLES[mapStyle].credit;c.font='11px -apple-system,Helvetica,Arial,sans-serif';const aw=c.measureText(at).width;
   c.fillStyle='rgba(255,255,255,.85)';c.fillRect(W-aw-14,H-20,aw+14,20);c.fillStyle='#333';c.fillText(at,W-aw-7,H-10);
   try{
     const buf=await (await toBlob(oc,'image/jpeg',.9)).arrayBuffer(),thumb=await (await toBlob(renderAnnotated(oc,oc.width,oc.height,[],THUMB),'image/jpeg',.8)).arrayBuffer();
     const sid=mapSurvey.id,ps=await photosFor(sid),created=ps.length?Math.min(...ps.map(p=>p.created))-1:Date.now(),id=uid();
     await put('images',{id,buf,type:'image/jpeg'});
-    await put('photos',{id,surveyId:sid,w:oc.width,h:oc.height,anns:[],caption:'Site map',created,thumb,kind:'map',
-      map:{lat:MV.lat,lon:MV.lon,z:MV.z},scale:{ppi:K/(mpp*39.3701)}});
+    await put('photos',{id,surveyId:sid,w:oc.width,h:oc.height,anns:[],caption:'Site map'+(mapStyle==='street'?'':' (satellite)'),created,thumb,kind:'map',
+      map:{lat:MV.lat,lon:MV.lon,z:MV.z,style:mapStyle},scale:{ppi:K/(mpp*39.3701)}});
     $('#mapView').hidden=true;await showSurvey(sid);await openEditor(id);E.tool='link';
     E.flash='Tap each sign location (building signs, monument…) to drop a 📍 pin and link its photo';updateUI();
   }catch(e){alert('Could not save the map: '+e.message);btn.disabled=false;btn.textContent='Save map to survey';}
