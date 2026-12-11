@@ -571,8 +571,8 @@ function gHandleRedirect(){const hs=location.hash||'';if(!/access_token=|error=/
 async function gApi(path,opt){const r=await fetch('https://photoslibrary.googleapis.com/v1/'+path,{...opt,headers:{Authorization:'Bearer '+gToken(),...(opt.headers||{})}});
   if(r.status===401){ls.del('ss-gtok');throw new Error('AUTH');}
   if(!r.ok){let m='error '+r.status;try{const j=await r.json();m=(j.error&&j.error.message)||m;}catch(e){}throw new Error(m);}return r;}
-function progressBox(msg){const d=document.createElement('div');d.className='chooser';
-  d.innerHTML=`<div class="mbox" style="text-align:center"><h3>Google Photos</h3><p id="gpMsg">${esc(msg)}</p><div class="row" id="gpBtns" hidden><button id="gpClose">Close</button><button id="gpOpen" class="primary" hidden>Open album</button></div></div>`;
+function progressBox(msg,title){const d=document.createElement('div');d.className='chooser';
+  d.innerHTML=`<div class="mbox" style="text-align:center"><h3>${esc(title||'Google Photos')}</h3><p id="gpMsg">${esc(msg)}</p><div class="row" id="gpBtns" hidden><button id="gpClose">Close</button><button id="gpOpen" class="primary" hidden>Open album</button></div></div>`;
   document.body.appendChild(d);d.querySelector('#gpClose').onclick=()=>d.remove();
   return{set:m=>{d.querySelector('#gpMsg').textContent=m;},close:()=>d.remove(),
     done:(m,url)=>{d.querySelector('#gpMsg').textContent=m;d.querySelector('#gpBtns').hidden=false;if(url){const b=d.querySelector('#gpOpen');b.hidden=false;b.onclick=()=>{window.open(url,'_blank');d.remove();};}}};}
@@ -617,14 +617,19 @@ function b44StatusText(s,ps){
   const chg=ps.filter(p=>p.b44Sig!==sigOf(p)).length;
   return`Last synced ${new Date(s.b44SyncedAt).toLocaleString()}${chg?` · ${chg} photo${chg>1?'s':''} new or changed since`:' · up to date'}${s.b44Completed?' · survey marked complete':''}`;}
 window.addEventListener('message',async e=>{
-  const d=e.data;if(e.source!==window.parent||!d||typeof d.type!=='string'||d.type.indexOf('ss:')!==0)return;
+  const d=e.data;if(!d||typeof d.type!=='string'||d.type.indexOf('ss:')!==0)return;
+  try{console.log('[Site Survey] received',d.type,'from',e.origin,e.source===window.parent?'(parent)':'(not parent)',JSON.parse(JSON.stringify(d,(k,v)=>v instanceof Blob?`[Blob ${v.size}]`:v)));}catch(_){}
+  if(e.source!==window.parent)return;
   if(!originOk(e.origin)){B44.lastRejected=e.origin;console.warn('Site Survey: ignored message from',e.origin);return;}
   await dbReadyP;B44.origin=e.origin;
   if(d.type==='ss:hello'||d.type==='ss:job'){const first=!B44.connected;B44.connected=true;stopReadyPing();
     if(d.job&&d.job.id&&B44.jobOpened!==d.job.id){B44.jobOpened=d.job.id;await openJob(d.job);}
     else if(first&&cur.view==='survey')showSurvey(cur.id);
     processB44Queue();}
-  else if(d.type==='ss:synced'){const w=B44.pending.get(d.requestId);if(w){B44.pending.delete(d.requestId);d.ok?w.res(d):w.rej(new Error(d.error||'The Base44 page could not save the survey'));}}
+  else if(d.type==='ss:synced'||d.type==='ss:sync-result'||d.type==='ss:done'){
+    let id=d.requestId;if(!B44.pending.has(id)&&B44.pending.size===1)id=[...B44.pending.keys()][0];
+    const w=B44.pending.get(id);if(!w){console.warn('[Site Survey] reply did not match a pending sync',d);return;}
+    B44.pending.delete(id);(d.ok===false||d.success===false||d.error)?w.rej(new Error(d.error||'The Base44 page could not save the survey')):w.res(d);}
 });
 // Announce readiness until the Base44 page answers (it may not be listening yet). Never re-announce after that,
 // so a repeated job message can't keep reopening the survey.
@@ -653,7 +658,7 @@ async function syncToJob(id,opt){
     if(!opt.auto)alert('No connection to the job right now. The survey is saved and will sync automatically when you’re back online with this page open.');
     if(cur.view==='survey'&&cur.id===id)showSurvey(id);return;}
   if(B44.busy){if(!opt.auto)alert('A sync is already running — try again in a moment.');return;}
-  B44.busy=true;const prog=opt.auto?{set(){},done(){},close(){}}:progressBox('Preparing sync…');
+  B44.busy=true;const prog=opt.auto?{set(){},done(){},close(){}}:progressBox('Preparing sync…','Sync to job');
   try{
     const ps=await photosFor(id),markComplete=!!(opt.markComplete||s.b44PendingComplete),sig=surveySig(s,ps);
     if(sig===s.b44Sig&&!markComplete){prog.done('This survey is already up to date on the job.');s.b44Pending=false;await put('surveys',s);return;}
@@ -669,9 +674,10 @@ async function syncToJob(id,opt){
       notes:(s.notes&&s.notes.trim()&&notesSig!==s.b44NotesSig)?s.notes.trim():null,
       photos,removeUrls,pdf:{name:`${safeName(s.name)}-Site-Survey-Report.pdf`,blob:pdf,replaceUrl:s.b44PdfUrl||null},markComplete};
     prog.set(`Uploading ${photos.length} photo${photos.length===1?'':'s'} and the report to the job…`);
+    console.log('[Site Survey] sending ss:sync',msg.requestId,'to',B44.origin,{photos:photos.length,removeUrls:removeUrls.length,notes:msg.notes!=null,markComplete});
     const res=await new Promise((ok,no)=>{B44.pending.set(msg.requestId,{res:ok,rej:no});window.parent.postMessage(msg,B44.origin);
-      setTimeout(()=>{if(B44.pending.has(msg.requestId)){B44.pending.delete(msg.requestId);no(new Error('No answer from the Base44 page'));}},10*60*1000);});
-    const urls=res.photoUrls||{};
+      setTimeout(()=>{if(B44.pending.has(msg.requestId)){B44.pending.delete(msg.requestId);no(new Error('No answer from the Base44 page after 3 minutes. Check the job — the files may have saved anyway'));}},3*60*1000);});
+    const urls=res.photoUrls||res.photo_urls||{};if(!res.pdfUrl&&res.pdf_url)res.pdfUrl=res.pdf_url;
     for(const ph of photos){if(!urls[ph.id])continue;map[ph.id]=urls[ph.id];const f=await get('photos',ph.id);if(f){f.b44Sig=sigOf(f);await put('photos',f);}}
     Object.keys(map).forEach(k=>{if(!keep.has(k))delete map[k];});
     const s2=await get('surveys',id);s2.b44Map=map;if(res.pdfUrl)s2.b44PdfUrl=res.pdfUrl;if(msg.notes!=null)s2.b44NotesSig=notesSig;
