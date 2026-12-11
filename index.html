@@ -97,6 +97,11 @@ body.locked{position:fixed;inset:0;overflow:hidden;width:100%}
 .zbtns{position:absolute;right:12px;top:12px;display:flex;flex-direction:column;gap:8px}
 .zbtns button{width:48px;height:48px;font-size:24px;padding:0;background:rgba(29,33,40,.9)}
 .offer{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;margin-top:12px;padding:12px;border:1px dashed var(--acc);border-radius:12px;color:var(--muted)}
+#netBar{position:sticky;top:0;z-index:30;padding:10px 16px;padding-top:calc(env(safe-area-inset-top) + 10px);font-size:15px;font-weight:600;text-align:center}
+#netBar.off{background:#b3261e;color:#fff}
+#netBar.wait{background:#7a5a00;color:#fff}
+#toast{position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom) + 24px);transform:translateX(-50%);z-index:60;max-width:min(560px,92vw);padding:12px 18px;border-radius:14px;font-size:15px;box-shadow:0 8px 30px rgba(0,0,0,.5);transition:opacity .3s}
+#toast.ok{background:#1f7a3a;color:#fff}#toast.bad{background:#b3261e;color:#fff}
 .hint{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);background:rgba(0,0,0,.7);color:#ddd;font-size:13px;padding:6px 12px;border-radius:20px;pointer-events:none;white-space:nowrap}
 /* Modal */
 #modal{position:fixed;inset:0;z-index:40;background:rgba(0,0,0,.55);display:flex;align-items:flex-start;justify-content:center;padding-top:calc(env(safe-area-inset-top) + 60px)}
@@ -120,6 +125,7 @@ body.locked{position:fixed;inset:0;overflow:hidden;width:100%}
 </style>
 </head>
 <body>
+<div id="netBar" hidden></div><div id="toast" hidden></div>
 <header id="bar"><button id="back" class="icon" hidden>‹ Back</button><h1 id="title">Site Surveys</h1><div id="actions" class="btns"></div></header>
 <main id="view"></main>
 
@@ -629,6 +635,31 @@ async function uploadSurvey(id){
   if(cur.view==='survey'&&cur.id===id)showSurvey(id);
 }
 
+/* ---------- Connection status & alerts ---------- */
+const NET={online:navigator.onLine!==false,alerted:false};
+const isOnline=()=>NET.online&&navigator.onLine!==false;
+let toastT;function toast(msg,kind){const t=$('#toast');t.textContent=msg;t.className=kind||'ok';t.hidden=false;t.style.opacity=1;clearTimeout(toastT);toastT=setTimeout(()=>{t.style.opacity=0;setTimeout(()=>t.hidden=true,350);},6000);}
+async function probeNet(){try{const c=new AbortController(),tm=setTimeout(()=>c.abort(),6000);
+  await fetch('https://www.gstatic.com/generate_204?t='+Date.now(),{mode:'no-cors',cache:'no-store',signal:c.signal});clearTimeout(tm);return true;}catch(e){return false;}}
+async function netCheck(){let on=navigator.onLine!==false;if(on)on=await probeNet();setNet(on);}
+async function pendingCount(){try{return (await all('surveys')).filter(s=>s.b44Pending).length;}catch(e){return 0;}}
+async function renderNetBar(){const bar=$('#netBar'),n=await pendingCount();
+  {const c=document.getElementById('b44Conn');if(c)c.innerHTML=b44ConnHtml();}
+  if(!isOnline()){bar.className='off';bar.hidden=false;
+    bar.textContent=`📴 No internet — your work is saved on this device.${EMBED?' Keep this page open;':''} ${n?`${n} survey${n>1?'s':''} will sync when you’re back online.`:'syncing will wait until you’re back online.'}`;}
+  else if(EMBED&&n&&!B44.busy){bar.className='wait';bar.hidden=false;
+    bar.textContent=`⏳ ${n} survey${n>1?'s':''} waiting to sync — open ${n>1?'each job’s':'the job’s'} Field Survey button in Base44 to send ${n>1?'them':'it'}.`;}
+  else bar.hidden=true;}
+function setNet(on){const was=NET.online;NET.online=on;renderNetBar();
+  if(was&&!on){toast('📴 Connection lost. Keep working — everything is saved on this device'+(EMBED?'. Don’t close or reload this page.':'.'),'bad');
+    if(EMBED&&!NET.alerted){NET.alerted=true;setTimeout(()=>alert('No internet connection.\n\nYou can keep surveying — photos, measurements and notes are saved on this iPad.\n\nDon’t close or reload this page while offline. Syncing to the job will happen automatically when the connection comes back.'),300);}}
+  if(!was&&on){pendingCount().then(n=>toast('✅ Back online'+(n?` — syncing ${n} waiting survey${n>1?'s':''}…`:'.'),'ok'));processB44Queue();}}
+window.addEventListener('offline',()=>setNet(false));
+window.addEventListener('online',()=>netCheck());
+setInterval(netCheck,20000);
+window.addEventListener('beforeunload',e=>{if(EMBED&&B44._pendingCached){e.preventDefault();e.returnValue='';}});
+setInterval(async()=>{B44._pendingCached=(await pendingCount())>0;},5000);
+
 /* ---------- Base44 job bridge (survey tool embedded in the Base44 app) ---------- */
 const EMBED=window.parent!==window;
 const B44_ORIGINS=[/^https:\/\/([a-z0-9-]+\.)*base44\.(app|com)$/i,/^https:\/\/([a-z0-9-]+\.)*theplatinumprojects\.com$/i];
@@ -639,8 +670,9 @@ const B44={origin:null,connected:false,pending:new Map(),busy:false,lastRejected
 function b44Log(t){B44.log.push(new Date().toLocaleTimeString()+'  '+t);if(B44.log.length>40)B44.log.shift();
   const el=document.getElementById('b44Conn');if(el)el.innerHTML=b44ConnHtml();}
 function b44ConnHtml(){const sv=cur&&cur.view==='survey'?cur.id:null;
+  if(B44.connected&&typeof isOnline==='function'&&!isOnline())return '📴 Offline — will reconnect to the job automatically'+` · <a href="#" onclick="b44ShowLog();return false" style="color:var(--acc)">Details</a>`;
   return (B44.connected?(B44.jobId?'🟢 Connected to Base44 (job page)':'🟡 Connected to Base44 — opened without a job; use a job’s Field Survey button to sync'):'⚪ Not connected to Base44 yet')+` · <a href="#" onclick="b44ShowLog();return false" style="color:var(--acc)">Details</a>`;}
-function b44ShowLog(){choose('Connection details',[],`<pre style="white-space:pre-wrap;font-size:12px;max-height:50vh;overflow:auto;background:#000;padding:8px;border-radius:8px;user-select:text">${esc(['Embedded: '+EMBED,'Connected: '+B44.connected,'Parent origin: '+(B44.origin||'—'),'Last rejected origin: '+(B44.lastRejected||'—'),'Online: '+navigator.onLine,'Version: v17','Page job: '+(B44.jobId||'—'),'',...B44.log].join('\n'))}</pre>`);}
+function b44ShowLog(){choose('Connection details',[],`<pre style="white-space:pre-wrap;font-size:12px;max-height:50vh;overflow:auto;background:#000;padding:8px;border-radius:8px;user-select:text">${esc(['Embedded: '+EMBED,'Connected: '+B44.connected,'Parent origin: '+(B44.origin||'—'),'Last rejected origin: '+(B44.lastRejected||'—'),'Online: '+navigator.onLine,'Version: v19','Page job: '+(B44.jobId||'—'),'',...B44.log].join('\n'))}</pre>`);}
 let dbReady;const dbReadyP=new Promise(r=>dbReady=r);
 function b44StatusText(s,ps){
   if(s.b44Pending)return'⏳ Waiting to sync — will send automatically when connected';
@@ -671,7 +703,7 @@ let readyTimer=null,readyTries=0;
 function stopReadyPing(){if(readyTimer){clearInterval(readyTimer);readyTimer=null;}}
 if(EMBED){const ping=()=>{if(B44.connected||++readyTries>30)return stopReadyPing();try{window.parent.postMessage({type:'ss:ready',version:1},'*');if(readyTries===1||readyTries%10===0)b44Log('sent ss:ready (try '+readyTries+')');}catch(e){b44Log('could not send ss:ready: '+e.message);}};
   ping();readyTimer=setInterval(ping,1000);}
-window.addEventListener('online',()=>processB44Queue());
+
 let openJobLock=Promise.resolve();
 function openJob(job){const run=openJobLock.then(()=>openJobNow(job));openJobLock=run.catch(()=>{});return run;}
 async function openJobNow(job){
@@ -683,7 +715,7 @@ async function openJobNow(job){
   await put('surveys',s);if(!$('#editor').hidden)await closeEditor();showSurvey(s.id);
 }
 async function processB44Queue(){
-  if(!B44.connected||navigator.onLine===false||B44.busy)return;
+  if(!B44.connected||!isOnline()||B44.busy)return;
   if(!B44.jobId)return;
   const q=(await all('surveys')).filter(s=>s.b44Pending&&s.b44TaskId===B44.jobId);
   for(const s of q)await syncToJob(s.id,{auto:true});
@@ -691,8 +723,9 @@ async function processB44Queue(){
 function surveySig(s,ps){return hashStr(JSON.stringify([s.name,s.client,s.contact,s.address,s.notes,s.date,s.estimate,ps.map(p=>[p.id,sigOf(p)])]));}
 async function syncToJob(id,opt){
   const s=await get('surveys',id);if(!s||!s.b44TaskId)return;
-  if(!B44.connected||navigator.onLine===false){s.b44Pending=true;if(opt.markComplete)s.b44PendingComplete=true;await put('surveys',s);
+  if(!B44.connected||!isOnline()){s.b44Pending=true;if(opt.markComplete)s.b44PendingComplete=true;await put('surveys',s);
     if(!opt.auto)alert('No connection to the job right now. The survey is saved and will sync automatically when you’re back online with this page open.');
+    renderNetBar();B44._pendingCached=true;
     if(cur.view==='survey'&&cur.id===id)showSurvey(id);return;}
   if(B44.jobId!==s.b44TaskId){s.b44Pending=true;if(opt.markComplete)s.b44PendingComplete=true;await put('surveys',s);
     if(!opt.auto)alert('To sync this survey, open it from its job’s “Field Survey” button in Base44 (WIP board or Site Surveys list). It’s saved and will sync automatically when you do.');
@@ -727,7 +760,7 @@ async function syncToJob(id,opt){
     prog.done(`Synced to the job: ${photos.length} photo${photos.length===1?'':'s'} and the PDF report.${markComplete?' Survey marked complete.':''}`);
   }catch(e){const s3=await get('surveys',id);if(s3){s3.b44Pending=true;if(opt.markComplete)s3.b44PendingComplete=true;await put('surveys',s3);}
     prog.done('Sync did not finish: '+e.message+'. It’s queued and will retry automatically.');}
-  finally{B44.busy=false;if(cur.view==='survey'&&cur.id===id)showSurvey(id);}
+  finally{B44.busy=false;renderNetBar();B44._pendingCached=(await pendingCount())>0;if(cur.view==='survey'&&cur.id===id)showSurvey(id);}
 }
 
 /* ---------- Export / import a whole survey as one file ---------- */
@@ -1193,6 +1226,7 @@ $('#mInput').addEventListener('keydown',e=>{if(e.key==='Enter')closeModal($('#mI
 (async()=>{
   db=await openDB();dbReady();
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
+  renderNetBar();netCheck();
   const gp=gHandleRedirect();
   if(gp){await showSurvey(gp);uploadSurvey(gp);}else showHome();
   if('serviceWorker' in navigator&&location.protocol.startsWith('http'))navigator.serviceWorker.register('sw.js').catch(()=>{});
