@@ -349,7 +349,8 @@ async function showHome(){
   const photos=await all('photos');
   if(!surveys.length){view.innerHTML=`<div class="card empty"><p style="font-size:40px;margin:0">📐</p><p>No surveys yet.</p><button class="primary" onclick="newSurvey()">Start your first survey</button></div>`;return;}
   const queued=surveys.filter(s=>s.gQueued);
-  view.innerHTML=(queued.length&&navigator.onLine!==false?`<div class="card"><div class="row"><span>☁︎ ${queued.length} survey${queued.length>1?'s':''} waiting to upload to Google Photos</span>
+  const connLine=EMBED?`<p style="color:var(--muted);font-size:13px;margin:0 0 12px" id="b44Conn">${b44ConnHtml()}</p>`:'';
+  view.innerHTML=connLine+(queued.length&&navigator.onLine!==false?`<div class="card"><div class="row"><span>☁︎ ${queued.length} survey${queued.length>1?'s':''} waiting to upload to Google Photos</span>
     <div class="btns">${queued.map(s=>`<button class="primary" data-gq="${s.id}">Upload “${esc(s.name||'Untitled')}”</button>`).join('')}</div></div></div>`:'')+`<div class="list">${surveys.map(s=>{
     const ps=photos.filter(p=>p.surveyId===s.id).sort((a,b)=>a.created-b.created);
     const cov=ps[0]?`style="background-image:url('${thumbUrl(ps[0])}')"`:'';
@@ -376,7 +377,7 @@ async function showSurvey(id,focus){
   const badge=(p,i)=>`${i+1}`+(p.kind==='map'?' · Site map':'')+(pinCount[p.id]?` · Overview (${pinCount[p.id]} pin${pinCount[p.id]>1?'s':''})`:'')+(linkOf[p.id]?` · Detail ${CIRC[linkOf[p.id].n-1]||linkOf[p.id].n} of #${linkOf[p.id].from}`:'')+(!pinCount[p.id]&&!linkOf[p.id]&&p.anns&&p.anns.length?` · ${p.anns.length} mark${p.anns.length===1?'':'s'}`:'');
   const d=new Date(s.date||s.created);const ds=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
   const linked=s.b44TaskId?`<section class="card" style="border-color:var(--acc)"><div class="row"><div><b>🔗 Linked to job</b><br><span style="color:var(--muted)">${esc([s.estimate?'EST '+s.estimate:'',s.b44Title||''].filter(Boolean).join(' · ')||s.b44TaskId)}</span><br>
-      <small style="color:var(--muted)">${b44StatusText(s,ps)}</small></div>
+      <small style="color:var(--muted)">${b44StatusText(s,ps)}</small>${EMBED?`<br><small id="b44Conn" style="color:var(--muted)">${b44ConnHtml()}</small>`:''}</div>
       <div class="btns">${EMBED?`<button class="primary" id="bSync">⇪ Sync to job</button><button id="bSyncC">✓ Sync &amp; mark survey complete</button>`:`<small style="color:var(--muted);max-width:340px">To sync, open this job's Field Survey inside the Base44 app — or use <b>Export survey</b> below and Import it there.</small>`}</div></div></section>`:'';
   view.innerHTML=linked+`
   <section class="card"><div class="fields">
@@ -609,7 +610,11 @@ const B44_ORIGINS=[/^https:\/\/([a-z0-9-]+\.)*base44\.(app|com)$/i,/^https:\/\/(
 function originOk(o){if(B44_ORIGINS.some(r=>r.test(o)))return true;
   if(/^(localhost|127\.0\.0\.1)$/.test(location.hostname)&&/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o))return true;
   return (ls.get('ss-b44-origins')||'').split(/[\s,]+/).filter(Boolean).includes(o);}
-const B44={origin:null,connected:false,pending:new Map(),busy:false,lastRejected:null};
+const B44={origin:null,connected:false,pending:new Map(),busy:false,lastRejected:null,log:[]};
+function b44Log(t){B44.log.push(new Date().toLocaleTimeString()+'  '+t);if(B44.log.length>40)B44.log.shift();
+  const el=document.getElementById('b44Conn');if(el)el.innerHTML=b44ConnHtml();}
+function b44ConnHtml(){return (B44.connected?'🟢 Connected to Base44':'⚪ Not connected to Base44 yet')+` · <a href="#" onclick="b44ShowLog();return false" style="color:var(--acc)">Details</a>`;}
+function b44ShowLog(){choose('Connection details',[],`<pre style="white-space:pre-wrap;font-size:12px;max-height:50vh;overflow:auto;background:#000;padding:8px;border-radius:8px;user-select:text">${esc(['Embedded: '+EMBED,'Connected: '+B44.connected,'Parent origin: '+(B44.origin||'—'),'Last rejected origin: '+(B44.lastRejected||'—'),'Online: '+navigator.onLine,'Version: v15','',...B44.log].join('\n'))}</pre>`);}
 let dbReady;const dbReadyP=new Promise(r=>dbReady=r);
 function b44StatusText(s,ps){
   if(s.b44Pending)return'⏳ Waiting to sync — will send automatically when connected';
@@ -618,24 +623,26 @@ function b44StatusText(s,ps){
   return`Last synced ${new Date(s.b44SyncedAt).toLocaleString()}${chg?` · ${chg} photo${chg>1?'s':''} new or changed since`:' · up to date'}${s.b44Completed?' · survey marked complete':''}`;}
 window.addEventListener('message',async e=>{
   const d=e.data;if(!d||typeof d.type!=='string'||d.type.indexOf('ss:')!==0)return;
-  try{console.log('[Site Survey] received',d.type,'from',e.origin,e.source===window.parent?'(parent)':'(not parent)',JSON.parse(JSON.stringify(d,(k,v)=>v instanceof Blob?`[Blob ${v.size}]`:v)));}catch(_){}
+  let summary='';try{summary=JSON.stringify(d,(k,v)=>v instanceof Blob?`[Blob ${v.size}]`:v).slice(0,300);}catch(_){}
+  console.log('[Site Survey] received',d.type,'from',e.origin,summary);
+  b44Log(`received ${d.type} from ${e.origin}${e.source===window.parent?'':' (NOT the parent — ignored)'}${d.type==='ss:job'||d.type==='ss:hello'?'':' '+summary}`);
   if(e.source!==window.parent)return;
-  if(!originOk(e.origin)){B44.lastRejected=e.origin;console.warn('Site Survey: ignored message from',e.origin);return;}
+  if(!originOk(e.origin)){B44.lastRejected=e.origin;b44Log('ignored: origin not allowed '+e.origin);console.warn('Site Survey: ignored message from',e.origin);return;}
   await dbReadyP;B44.origin=e.origin;
-  if(d.type==='ss:hello'||d.type==='ss:job'){const first=!B44.connected;B44.connected=true;stopReadyPing();
+  if(d.type==='ss:hello'||d.type==='ss:job'){const first=!B44.connected;B44.connected=true;stopReadyPing();b44Log('connected');
     if(d.job&&d.job.id&&B44.jobOpened!==d.job.id){B44.jobOpened=d.job.id;await openJob(d.job);}
     else if(first&&cur.view==='survey')showSurvey(cur.id);
     processB44Queue();}
   else if(d.type==='ss:synced'||d.type==='ss:sync-result'||d.type==='ss:done'){
     let id=d.requestId;if(!B44.pending.has(id)&&B44.pending.size===1)id=[...B44.pending.keys()][0];
-    const w=B44.pending.get(id);if(!w){console.warn('[Site Survey] reply did not match a pending sync',d);return;}
+    const w=B44.pending.get(id);if(!w){b44Log('reply did not match a waiting sync');return;}
     B44.pending.delete(id);(d.ok===false||d.success===false||d.error)?w.rej(new Error(d.error||'The Base44 page could not save the survey')):w.res(d);}
 });
 // Announce readiness until the Base44 page answers (it may not be listening yet). Never re-announce after that,
 // so a repeated job message can't keep reopening the survey.
 let readyTimer=null,readyTries=0;
 function stopReadyPing(){if(readyTimer){clearInterval(readyTimer);readyTimer=null;}}
-if(EMBED){const ping=()=>{if(B44.connected||++readyTries>30)return stopReadyPing();try{window.parent.postMessage({type:'ss:ready',version:1},'*');}catch(e){}};
+if(EMBED){const ping=()=>{if(B44.connected||++readyTries>30)return stopReadyPing();try{window.parent.postMessage({type:'ss:ready',version:1},'*');if(readyTries===1||readyTries%10===0)b44Log('sent ss:ready (try '+readyTries+')');}catch(e){b44Log('could not send ss:ready: '+e.message);}};
   ping();readyTimer=setInterval(ping,1000);}
 window.addEventListener('online',()=>processB44Queue());
 async function openJob(job){
@@ -674,6 +681,7 @@ async function syncToJob(id,opt){
       notes:(s.notes&&s.notes.trim()&&notesSig!==s.b44NotesSig)?s.notes.trim():null,
       photos,removeUrls,pdf:{name:`${safeName(s.name)}-Site-Survey-Report.pdf`,blob:pdf,replaceUrl:s.b44PdfUrl||null},markComplete};
     prog.set(`Uploading ${photos.length} photo${photos.length===1?'':'s'} and the report to the job…`);
+    b44Log(`sent ss:sync ${msg.requestId} (${photos.length} photos) to ${B44.origin}`);
     console.log('[Site Survey] sending ss:sync',msg.requestId,'to',B44.origin,{photos:photos.length,removeUrls:removeUrls.length,notes:msg.notes!=null,markComplete});
     const res=await new Promise((ok,no)=>{B44.pending.set(msg.requestId,{res:ok,rej:no});window.parent.postMessage(msg,B44.origin);
       setTimeout(()=>{if(B44.pending.has(msg.requestId)){B44.pending.delete(msg.requestId);no(new Error('No answer from the Base44 page after 3 minutes. Check the job — the files may have saved anyway'));}},3*60*1000);});
