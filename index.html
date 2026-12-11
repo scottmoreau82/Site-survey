@@ -613,8 +613,9 @@ function originOk(o){if(B44_ORIGINS.some(r=>r.test(o)))return true;
 const B44={origin:null,connected:false,pending:new Map(),busy:false,lastRejected:null,log:[]};
 function b44Log(t){B44.log.push(new Date().toLocaleTimeString()+'  '+t);if(B44.log.length>40)B44.log.shift();
   const el=document.getElementById('b44Conn');if(el)el.innerHTML=b44ConnHtml();}
-function b44ConnHtml(){return (B44.connected?'🟢 Connected to Base44':'⚪ Not connected to Base44 yet')+` · <a href="#" onclick="b44ShowLog();return false" style="color:var(--acc)">Details</a>`;}
-function b44ShowLog(){choose('Connection details',[],`<pre style="white-space:pre-wrap;font-size:12px;max-height:50vh;overflow:auto;background:#000;padding:8px;border-radius:8px;user-select:text">${esc(['Embedded: '+EMBED,'Connected: '+B44.connected,'Parent origin: '+(B44.origin||'—'),'Last rejected origin: '+(B44.lastRejected||'—'),'Online: '+navigator.onLine,'Version: v15','',...B44.log].join('\n'))}</pre>`);}
+function b44ConnHtml(){const sv=cur&&cur.view==='survey'?cur.id:null;
+  return (B44.connected?(B44.jobId?'🟢 Connected to Base44 (job page)':'🟡 Connected to Base44 — opened without a job; use a job’s Field Survey button to sync'):'⚪ Not connected to Base44 yet')+` · <a href="#" onclick="b44ShowLog();return false" style="color:var(--acc)">Details</a>`;}
+function b44ShowLog(){choose('Connection details',[],`<pre style="white-space:pre-wrap;font-size:12px;max-height:50vh;overflow:auto;background:#000;padding:8px;border-radius:8px;user-select:text">${esc(['Embedded: '+EMBED,'Connected: '+B44.connected,'Parent origin: '+(B44.origin||'—'),'Last rejected origin: '+(B44.lastRejected||'—'),'Online: '+navigator.onLine,'Version: v16','Page job: '+(B44.jobId||'—'),'',...B44.log].join('\n'))}</pre>`);}
 let dbReady;const dbReadyP=new Promise(r=>dbReady=r);
 function b44StatusText(s,ps){
   if(s.b44Pending)return'⏳ Waiting to sync — will send automatically when connected';
@@ -630,6 +631,7 @@ window.addEventListener('message',async e=>{
   if(!originOk(e.origin)){B44.lastRejected=e.origin;b44Log('ignored: origin not allowed '+e.origin);console.warn('Site Survey: ignored message from',e.origin);return;}
   await dbReadyP;B44.origin=e.origin;
   if(d.type==='ss:hello'||d.type==='ss:job'){const first=!B44.connected;B44.connected=true;stopReadyPing();b44Log('connected');
+    B44.jobId=(d.type==='ss:job'&&d.job&&d.job.id)?d.job.id:null;b44Log(B44.jobId?'page job: '+B44.jobId:'page has no job (opened without a job)');
     if(d.job&&d.job.id&&B44.jobOpened!==d.job.id){B44.jobOpened=d.job.id;await openJob(d.job);}
     else if(first&&cur.view==='survey')showSurvey(cur.id);
     processB44Queue();}
@@ -645,7 +647,9 @@ function stopReadyPing(){if(readyTimer){clearInterval(readyTimer);readyTimer=nul
 if(EMBED){const ping=()=>{if(B44.connected||++readyTries>30)return stopReadyPing();try{window.parent.postMessage({type:'ss:ready',version:1},'*');if(readyTries===1||readyTries%10===0)b44Log('sent ss:ready (try '+readyTries+')');}catch(e){b44Log('could not send ss:ready: '+e.message);}};
   ping();readyTimer=setInterval(ping,1000);}
 window.addEventListener('online',()=>processB44Queue());
-async function openJob(job){
+let openJobLock=Promise.resolve();
+function openJob(job){const run=openJobLock.then(()=>openJobNow(job));openJobLock=run.catch(()=>{});return run;}
+async function openJobNow(job){
   const all_=await all('surveys');let s=all_.find(x=>x.b44TaskId===job.id);const now=Date.now();
   if(!s){s={id:uid(),name:job.title||'',client:job.client||'',contact:[job.contact_name,job.contact_phone].filter(Boolean).join(' · '),address:job.location||'',notes:'',
     date:now,created:now,updated:now};await put('surveys',s);}
@@ -655,7 +659,8 @@ async function openJob(job){
 }
 async function processB44Queue(){
   if(!B44.connected||navigator.onLine===false||B44.busy)return;
-  const q=(await all('surveys')).filter(s=>s.b44Pending&&s.b44TaskId);
+  if(!B44.jobId)return;
+  const q=(await all('surveys')).filter(s=>s.b44Pending&&s.b44TaskId===B44.jobId);
   for(const s of q)await syncToJob(s.id,{auto:true});
 }
 function surveySig(s,ps){return hashStr(JSON.stringify([s.name,s.client,s.contact,s.address,s.notes,s.date,s.estimate,ps.map(p=>[p.id,sigOf(p)])]));}
@@ -663,6 +668,9 @@ async function syncToJob(id,opt){
   const s=await get('surveys',id);if(!s||!s.b44TaskId)return;
   if(!B44.connected||navigator.onLine===false){s.b44Pending=true;if(opt.markComplete)s.b44PendingComplete=true;await put('surveys',s);
     if(!opt.auto)alert('No connection to the job right now. The survey is saved and will sync automatically when you’re back online with this page open.');
+    if(cur.view==='survey'&&cur.id===id)showSurvey(id);return;}
+  if(B44.jobId!==s.b44TaskId){s.b44Pending=true;if(opt.markComplete)s.b44PendingComplete=true;await put('surveys',s);
+    if(!opt.auto)alert('To sync this survey, open it from its job’s “Field Survey” button in Base44 (WIP board or Site Surveys list). It’s saved and will sync automatically when you do.');
     if(cur.view==='survey'&&cur.id===id)showSurvey(id);return;}
   if(B44.busy){if(!opt.auto)alert('A sync is already running — try again in a moment.');return;}
   B44.busy=true;const prog=opt.auto?{set(){},done(){},close(){}}:progressBox('Preparing sync…','Sync to job');
