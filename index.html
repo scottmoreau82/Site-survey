@@ -620,12 +620,18 @@ window.addEventListener('message',async e=>{
   const d=e.data;if(e.source!==window.parent||!d||typeof d.type!=='string'||d.type.indexOf('ss:')!==0)return;
   if(!originOk(e.origin)){B44.lastRejected=e.origin;console.warn('Site Survey: ignored message from',e.origin);return;}
   await dbReadyP;B44.origin=e.origin;
-  if(d.type==='ss:hello'||d.type==='ss:job'){B44.connected=true;window.parent.postMessage({type:'ss:ready',version:1},B44.origin);
-    if(d.job&&d.job.id)await openJob(d.job);else if(cur.view==='survey')showSurvey(cur.id);
+  if(d.type==='ss:hello'||d.type==='ss:job'){const first=!B44.connected;B44.connected=true;stopReadyPing();
+    if(d.job&&d.job.id&&B44.jobOpened!==d.job.id){B44.jobOpened=d.job.id;await openJob(d.job);}
+    else if(first&&cur.view==='survey')showSurvey(cur.id);
     processB44Queue();}
   else if(d.type==='ss:synced'){const w=B44.pending.get(d.requestId);if(w){B44.pending.delete(d.requestId);d.ok?w.res(d):w.rej(new Error(d.error||'The Base44 page could not save the survey'));}}
 });
-if(EMBED){try{window.parent.postMessage({type:'ss:ready',version:1},'*');}catch(e){}}
+// Announce readiness until the Base44 page answers (it may not be listening yet). Never re-announce after that,
+// so a repeated job message can't keep reopening the survey.
+let readyTimer=null,readyTries=0;
+function stopReadyPing(){if(readyTimer){clearInterval(readyTimer);readyTimer=null;}}
+if(EMBED){const ping=()=>{if(B44.connected||++readyTries>30)return stopReadyPing();try{window.parent.postMessage({type:'ss:ready',version:1},'*');}catch(e){}};
+  ping();readyTimer=setInterval(ping,1000);}
 window.addEventListener('online',()=>processB44Queue());
 async function openJob(job){
   const all_=await all('surveys');let s=all_.find(x=>x.b44TaskId===job.id);const now=Date.now();
