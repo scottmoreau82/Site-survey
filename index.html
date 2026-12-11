@@ -178,6 +178,7 @@ body.locked{position:fixed;inset:0;overflow:hidden;width:100%}
 </div>
 <div id="report"></div>
 <input type="file" id="pickLib" accept="image/*" multiple hidden>
+<input type="file" id="pickSurvey" accept=".json,application/json" hidden>
 <input type="file" id="pickCam" accept="image/*" capture="environment" hidden>
 
 <script>
@@ -342,8 +343,8 @@ let cur={view:'home'};
 
 async function showHome(){
   revokeAll();cur={view:'home'};
-  setBar('Site Surveys',false,'<button id="gSet" class="icon" title="Settings">⚙︎</button><button class="primary" id="newS">+ New Survey</button>');
-  $('#newS').onclick=newSurvey;$('#gSet').onclick=openGSettings;
+  setBar('Site Surveys',false,'<button id="gSet" class="icon" title="Settings">⚙︎</button><button id="impS">⤒ Import</button><button class="primary" id="newS">+ New Survey</button>');
+  $('#newS').onclick=newSurvey;$('#gSet').onclick=openGSettings;$('#impS').onclick=()=>$('#pickSurvey').click();
   const surveys=(await all('surveys')).sort((a,b)=>b.updated-a.updated);
   const photos=await all('photos');
   if(!surveys.length){view.innerHTML=`<div class="card empty"><p style="font-size:40px;margin:0">📐</p><p>No surveys yet.</p><button class="primary" onclick="newSurvey()">Start your first survey</button></div>`;return;}
@@ -374,7 +375,10 @@ async function showSurvey(id,focus){
   const linkOf={},pinCount={};ps.forEach((p,i)=>(p.anns||[]).forEach(a=>{if(a.type==='link'){pinCount[p.id]=(pinCount[p.id]||0)+1;if(!linkOf[a.target])linkOf[a.target]={n:a.n,from:i+1};}}));
   const badge=(p,i)=>`${i+1}`+(p.kind==='map'?' · Site map':'')+(pinCount[p.id]?` · Overview (${pinCount[p.id]} pin${pinCount[p.id]>1?'s':''})`:'')+(linkOf[p.id]?` · Detail ${CIRC[linkOf[p.id].n-1]||linkOf[p.id].n} of #${linkOf[p.id].from}`:'')+(!pinCount[p.id]&&!linkOf[p.id]&&p.anns&&p.anns.length?` · ${p.anns.length} mark${p.anns.length===1?'':'s'}`:'');
   const d=new Date(s.date||s.created);const ds=`${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-  view.innerHTML=`
+  const linked=s.b44TaskId?`<section class="card" style="border-color:var(--acc)"><div class="row"><div><b>🔗 Linked to job</b><br><span style="color:var(--muted)">${esc([s.estimate?'EST '+s.estimate:'',s.b44Title||''].filter(Boolean).join(' · ')||s.b44TaskId)}</span><br>
+      <small style="color:var(--muted)">${b44StatusText(s,ps)}</small></div>
+      <div class="btns">${EMBED?`<button class="primary" id="bSync">⇪ Sync to job</button><button id="bSyncC">✓ Sync &amp; mark survey complete</button>`:`<small style="color:var(--muted);max-width:340px">To sync, open this job's Field Survey inside the Base44 app — or use <b>Export survey</b> below and Import it there.</small>`}</div></div></section>`:'';
+  view.innerHTML=linked+`
   <section class="card"><div class="fields">
     <div><label>Job / Site name</label><input data-f="name" value="${esc(s.name)}" placeholder="e.g. Main St Dental – monument sign"></div>
     <div><label>Client</label><input data-f="client" value="${esc(s.client)}"></div>
@@ -396,6 +400,7 @@ async function showSurvey(id,focus){
     <button id="bShare" ${ps.length?'':'disabled'}>Share marked-up photos</button>
     <button id="bPrint">Save / Share PDF report</button>
     <button id="bGP" ${ps.length?'':'disabled'}>☁︎ Upload to Google Photos</button>
+    <button id="bExp">⤓ Export survey</button>
     <span style="flex:1"></span><button class="danger" id="bDelS">Delete survey</button></div>
     ${gStatus(s,ps)}</section>`;
   view.querySelectorAll('[data-f]').forEach(inp=>inp.addEventListener('input',()=>{
@@ -413,6 +418,9 @@ async function showSurvey(id,focus){
   });
   $('#bShare').onclick=()=>shareSurvey(id);
   $('#bGP').onclick=()=>uploadSurvey(id);
+  $('#bExp').onclick=()=>exportSurvey(id);
+  if($('#bSync'))$('#bSync').onclick=()=>syncToJob(id,{});
+  if($('#bSyncC'))$('#bSyncC').onclick=()=>{if(confirm('Sync this survey and mark the job’s survey complete? (Moves the job to Ready to Install or Ship.)'))syncToJob(id,{markComplete:true});};
   {const al=view.querySelector('[data-album]');if(al)al.onclick=()=>window.open(al.dataset.album,'_blank');}
   $('#bPrint').onclick=()=>printReport(id);
   $('#bDelS').onclick=async()=>{if(!confirm('Delete this whole survey and all its photos? This cannot be undone.'))return;
@@ -439,7 +447,7 @@ $('#pickLib').onchange=e=>{const f=[...e.target.files];e.target.value='';importF
 $('#back').onclick=()=>showHome();
 
 /* ---------- Sharing / report ---------- */
-const safeName=s=>(s||'survey').replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'-')||'survey';
+const safeName=s=>(s||'survey').replace(/[^\w\- ]+/g,'').trim().replace(/\s+/g,'-').replace(/-{2,}/g,'-')||'survey';
 function readyToShare(files,title,text){return new Promise(res=>{const d=document.createElement('div');d.id='ready';
   d.style.cssText='position:fixed;inset:0;z-index:50;background:rgba(0,0,0,.6);display:flex;align-items:center;justify-content:center';
   d.innerHTML=`<div class="mbox" style="text-align:center"><h3>${files.length>1?files.length+' files':esc(files[0].name)} ready</h3><p style="color:var(--muted)">Tap Share to save to Files, print, AirDrop or email.</p><div class="row"><button id="rC">Close</button><button id="rS" class="primary">Share</button></div></div>`;
@@ -494,11 +502,17 @@ async function buildPdf(pages){// pages: [{texts:[{x,y,size,bold,t}], img:{bytes
 }
 async function printReport(id){
   const btn=$('#bPrint');if(btn){btn.disabled=true;btn.textContent='Building PDF…';}
-  try{
+  try{const s=await get('surveys',id),blob=await buildReportBlob(id);
+    await shareFiles([new File([blob],`${safeName(s.name)}-survey.pdf`,{type:'application/pdf'})],s.name||'Site survey');
+  }catch(e){alert('Could not build the PDF: '+e.message);}
+  finally{if(btn){btn.disabled=false;btn.textContent='Save / Share PDF report';}}
+}
+async function buildReportBlob(id){
+  {
     const s=await get('surveys',id),ps=await photosFor(id),M=48,CW=612-2*M,pages=[];
     let texts=[],y=792-M-6;const page1={texts,rule:null};
     texts.push({x:M,y,size:20,bold:true,t:s.name||'Site Survey'});y-=12;page1.rule=[M,y,612-M];y-=20;
-    for(const [k,v] of [['Client',s.client],['Contact',s.contact],['Address',s.address],['Date',fmtDate(s.date||s.created)],['Photos',String(ps.length)]]){
+    for(const [k,v] of [['Estimate',s.estimate],['Client',s.client],['Contact',s.contact],['Address',s.address],['Date',fmtDate(s.date||s.created)],['Photos',String(ps.length)]]){
       if(!v)continue;texts.push({x:M,y,size:11,bold:true,t:k});for(const l of wrap(v,11,CW-90)){texts.push({x:M+90,y,size:11,t:l});y-=16;}}
     if(s.notes){y-=8;texts.push({x:M,y,size:11,bold:true,t:'Notes'});y-=16;
       for(const l of wrap(s.notes,11,CW)){if(y<M){pages.push({texts});texts=[];y=792-M;}texts.push({x:M,y,size:11,t:l});y-=15;}}
@@ -521,10 +535,8 @@ async function printReport(id){
       const top=792-M,t=capLines.map((l,j)=>({x:M,y:top-12-j*16,size:12,bold:true,t:l}));
       const imgY=top-capLines.length*16-10-dh;lgLines.forEach((l,j)=>t.push({x:M,y:imgY-18-j*14,size:j?10:11,bold:!j,t:l}));
       pages.push({texts:t,img:{bytes,w:c.width,h:c.height,dw,dh,x:M+(CW-dw)/2,y:imgY}});}
-    const blob=await buildPdf(pages);
-    await shareFiles([new File([blob],`${safeName(s.name)}-survey.pdf`,{type:'application/pdf'})],s.name||'Site survey');
-  }catch(e){alert('Could not build the PDF: '+e.message);}
-  finally{if(btn){btn.disabled=false;btn.textContent='Save / Share PDF report';}}
+    return await buildPdf(pages);
+  }
 }
 
 /* ---------- Google Photos upload (album per survey) ---------- */
@@ -590,6 +602,105 @@ async function uploadSurvey(id){
     prog.done('Upload stopped: '+e.message+'. Anything already uploaded is kept — tap Upload again to finish.');}
   if(cur.view==='survey'&&cur.id===id)showSurvey(id);
 }
+
+/* ---------- Base44 job bridge (survey tool embedded in the Base44 app) ---------- */
+const EMBED=window.parent!==window;
+const B44_ORIGINS=[/^https:\/\/([a-z0-9-]+\.)*base44\.(app|com)$/i,/^https:\/\/([a-z0-9-]+\.)*theplatinumprojects\.com$/i];
+function originOk(o){if(B44_ORIGINS.some(r=>r.test(o)))return true;
+  if(/^(localhost|127\.0\.0\.1)$/.test(location.hostname)&&/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(o))return true;
+  return (ls.get('ss-b44-origins')||'').split(/[\s,]+/).filter(Boolean).includes(o);}
+const B44={origin:null,connected:false,pending:new Map(),busy:false,lastRejected:null};
+let dbReady;const dbReadyP=new Promise(r=>dbReady=r);
+function b44StatusText(s,ps){
+  if(s.b44Pending)return'⏳ Waiting to sync — will send automatically when connected';
+  if(!s.b44SyncedAt)return'Not synced yet';
+  const chg=ps.filter(p=>p.b44Sig!==sigOf(p)).length;
+  return`Last synced ${new Date(s.b44SyncedAt).toLocaleString()}${chg?` · ${chg} photo${chg>1?'s':''} new or changed since`:' · up to date'}${s.b44Completed?' · survey marked complete':''}`;}
+window.addEventListener('message',async e=>{
+  const d=e.data;if(e.source!==window.parent||!d||typeof d.type!=='string'||d.type.indexOf('ss:')!==0)return;
+  if(!originOk(e.origin)){B44.lastRejected=e.origin;console.warn('Site Survey: ignored message from',e.origin);return;}
+  await dbReadyP;B44.origin=e.origin;
+  if(d.type==='ss:hello'||d.type==='ss:job'){B44.connected=true;window.parent.postMessage({type:'ss:ready',version:1},B44.origin);
+    if(d.job&&d.job.id)await openJob(d.job);else if(cur.view==='survey')showSurvey(cur.id);
+    processB44Queue();}
+  else if(d.type==='ss:synced'){const w=B44.pending.get(d.requestId);if(w){B44.pending.delete(d.requestId);d.ok?w.res(d):w.rej(new Error(d.error||'The Base44 page could not save the survey'));}}
+});
+if(EMBED){try{window.parent.postMessage({type:'ss:ready',version:1},'*');}catch(e){}}
+window.addEventListener('online',()=>processB44Queue());
+async function openJob(job){
+  const all_=await all('surveys');let s=all_.find(x=>x.b44TaskId===job.id);const now=Date.now();
+  if(!s){s={id:uid(),name:job.title||'',client:job.client||'',contact:[job.contact_name,job.contact_phone].filter(Boolean).join(' · '),address:job.location||'',notes:'',
+    date:now,created:now,updated:now};await put('surveys',s);}
+  s.b44TaskId=job.id;s.b44Title=job.title||s.b44Title||'';s.estimate=job.estimate_number||s.estimate||'';s.b44PM=job.project_manager||s.b44PM||'';
+  if(!s.name)s.name=job.title||'';if(!s.client)s.client=job.client||'';if(!s.address)s.address=job.location||'';
+  await put('surveys',s);if(!$('#editor').hidden)await closeEditor();showSurvey(s.id);
+}
+async function processB44Queue(){
+  if(!B44.connected||navigator.onLine===false||B44.busy)return;
+  const q=(await all('surveys')).filter(s=>s.b44Pending&&s.b44TaskId);
+  for(const s of q)await syncToJob(s.id,{auto:true});
+}
+function surveySig(s,ps){return hashStr(JSON.stringify([s.name,s.client,s.contact,s.address,s.notes,s.date,s.estimate,ps.map(p=>[p.id,sigOf(p)])]));}
+async function syncToJob(id,opt){
+  const s=await get('surveys',id);if(!s||!s.b44TaskId)return;
+  if(!B44.connected||navigator.onLine===false){s.b44Pending=true;if(opt.markComplete)s.b44PendingComplete=true;await put('surveys',s);
+    if(!opt.auto)alert('No connection to the job right now. The survey is saved and will sync automatically when you’re back online with this page open.');
+    if(cur.view==='survey'&&cur.id===id)showSurvey(id);return;}
+  if(B44.busy){if(!opt.auto)alert('A sync is already running — try again in a moment.');return;}
+  B44.busy=true;const prog=opt.auto?{set(){},done(){},close(){}}:progressBox('Preparing sync…');
+  try{
+    const ps=await photosFor(id),markComplete=!!(opt.markComplete||s.b44PendingComplete),sig=surveySig(s,ps);
+    if(sig===s.b44Sig&&!markComplete){prog.done('This survey is already up to date on the job.');s.b44Pending=false;await put('surveys',s);return;}
+    const map=s.b44Map||{},photos=[];
+    for(const [i,p] of ps.entries()){if(p.b44Sig===sigOf(p)&&map[p.id])continue;
+      prog.set(`Preparing photo ${photos.length+1}…`);const img=await imageFor(p.id);
+      const blob=await toBlob(renderAnnotated(img,p.w,p.h,p.anns||[],MAXD),'image/jpeg',.88);
+      photos.push({id:p.id,name:`${safeName(s.name)}-Survey-${String(i+1).padStart(2,'0')}.jpg`,blob,caption:p.caption||'',replaceUrl:map[p.id]||null});}
+    const keep=new Set(ps.map(p=>p.id)),removeUrls=Object.keys(map).filter(k=>!keep.has(k)).map(k=>map[k]);
+    prog.set('Building the PDF report…');const pdf=await buildReportBlob(id);
+    const notesSig=hashStr(s.notes||''),msg={type:'ss:sync',version:1,requestId:uid(),taskId:s.b44TaskId,
+      survey:{name:s.name||'',client:s.client||'',contact:s.contact||'',address:s.address||'',estimate:s.estimate||'',date:new Date(s.date||s.created).toISOString().slice(0,10)},
+      notes:(s.notes&&s.notes.trim()&&notesSig!==s.b44NotesSig)?s.notes.trim():null,
+      photos,removeUrls,pdf:{name:`${safeName(s.name)}-Site-Survey-Report.pdf`,blob:pdf,replaceUrl:s.b44PdfUrl||null},markComplete};
+    prog.set(`Uploading ${photos.length} photo${photos.length===1?'':'s'} and the report to the job…`);
+    const res=await new Promise((ok,no)=>{B44.pending.set(msg.requestId,{res:ok,rej:no});window.parent.postMessage(msg,B44.origin);
+      setTimeout(()=>{if(B44.pending.has(msg.requestId)){B44.pending.delete(msg.requestId);no(new Error('No answer from the Base44 page'));}},10*60*1000);});
+    const urls=res.photoUrls||{};
+    for(const ph of photos){if(!urls[ph.id])continue;map[ph.id]=urls[ph.id];const f=await get('photos',ph.id);if(f){f.b44Sig=sigOf(f);await put('photos',f);}}
+    Object.keys(map).forEach(k=>{if(!keep.has(k))delete map[k];});
+    const s2=await get('surveys',id);s2.b44Map=map;if(res.pdfUrl)s2.b44PdfUrl=res.pdfUrl;if(msg.notes!=null)s2.b44NotesSig=notesSig;
+    s2.b44Pending=false;s2.b44PendingComplete=false;s2.b44SyncedAt=Date.now();if(markComplete)s2.b44Completed=true;
+    s2.b44Sig=surveySig(s2,await photosFor(id));await put('surveys',s2);
+    prog.done(`Synced to the job: ${photos.length} photo${photos.length===1?'':'s'} and the PDF report.${markComplete?' Survey marked complete.':''}`);
+  }catch(e){const s3=await get('surveys',id);if(s3){s3.b44Pending=true;if(opt.markComplete)s3.b44PendingComplete=true;await put('surveys',s3);}
+    prog.done('Sync did not finish: '+e.message+'. It’s queued and will retry automatically.');}
+  finally{B44.busy=false;if(cur.view==='survey'&&cur.id===id)showSurvey(id);}
+}
+
+/* ---------- Export / import a whole survey as one file ---------- */
+function bufToB64(buf){const b=new Uint8Array(buf);let s='';for(let i=0;i<b.length;i+=0x8000)s+=String.fromCharCode.apply(null,b.subarray(i,i+0x8000));return btoa(s);}
+function b64ToBuf(b64){const s=atob(b64),b=new Uint8Array(s.length);for(let i=0;i<s.length;i++)b[i]=s.charCodeAt(i);return b.buffer;}
+async function exportSurvey(id){
+  const s=await get('surveys',id),ps=await photosFor(id),photos=[];
+  for(const p of ps){const im=await get('images',p.id);const {thumb,...meta}=p;photos.push({...meta,thumb:p.thumb?bufToB64(p.thumb):null,image:bufToB64(im.buf),imageType:im.type});}
+  const {b44Pending,b44PendingComplete,...surv}=s;
+  const blob=new Blob([JSON.stringify({format:'site-survey',version:1,exportedAt:Date.now(),survey:surv,photos})],{type:'application/json'});
+  await shareFiles([new File([blob],`${safeName(s.name)}.survey.json`,{type:'application/json'})],s.name||'Site survey');
+}
+$('#pickSurvey').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;
+  try{const d=JSON.parse(await f.text());if(d.format!=='site-survey')throw new Error('That file is not a Site Survey export.');
+    const existing=await get('surveys',d.survey.id);let sid=d.survey.id;
+    if(existing){if(!confirm(`“${existing.name||'Untitled'}” is already here. Replace it with the imported copy?\n\nOK = replace · Cancel = keep both`))sid=uid();
+      else{for(const p of await photosFor(existing.id)){await del('photos',p.id);await del('images',p.id);}}}
+    const idMap={};d.photos.forEach(p=>idMap[p.id]=sid===d.survey.id?p.id:uid());
+    for(const p of d.photos){const {image,imageType,thumb,...meta}=p;const nid=idMap[p.id];
+      const anns=(meta.anns||[]).map(a=>a.type==='link'&&idMap[a.target]?{...a,target:idMap[a.target]}:a);
+      await put('images',{id:nid,buf:b64ToBuf(image),type:imageType||'image/jpeg'});
+      await put('photos',{...meta,id:nid,surveyId:sid,anns,thumb:thumb?b64ToBuf(thumb):null});}
+    const sv={...d.survey,id:sid,updated:Date.now()};
+    if(sid!==d.survey.id){delete sv.b44Map;delete sv.b44Sig;delete sv.b44SyncedAt;delete sv.b44PdfUrl;delete sv.b44NotesSig;}
+    await put('surveys',sv);showSurvey(sid);
+  }catch(err){alert('Could not import: '+err.message);}};
 
 /* ---------- Editor ---------- */
 const cv=$('#cv'),ctx=cv.getContext('2d');
@@ -1027,7 +1138,7 @@ $('#mInput').addEventListener('keydown',e=>{if(e.key==='Enter')closeModal($('#mI
 
 /* ---------- Start ---------- */
 (async()=>{
-  db=await openDB();
+  db=await openDB();dbReady();
   if(navigator.storage&&navigator.storage.persist)navigator.storage.persist().catch(()=>{});
   const gp=gHandleRedirect();
   if(gp){await showSurvey(gp);uploadSurvey(gp);}else showHome();
